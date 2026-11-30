@@ -152,7 +152,10 @@ If the optional status refresh or its serialization fails, HTTP 201 contains onl
 Send the header ``X-DJDesk-Task-Response: receipt`` to receive HTTP 201 with just
 ``{"task_run": {"id": 123}}`` (using the saved run ID). This skips building the
 workspace snapshot. Validation and dispatch errors use the same HTTP 400
-response as the default mode. The Inspector requests this compact receipt,
+response as the default mode. If enqueue raises and the update of its failure
+status also fails, the error includes the saved run ID and reports unconfirmed
+dispatch and failure settlement. Check task history before retrying.
+The Inspector requests this compact receipt,
 displays the ID and refreshes workspace status through a separate GET.
 
 ``GET /api/task-runs/<id>/``

@@ -112,6 +112,31 @@ class TaskLifecycleTests(TransactionTestCase):
         self.assertIsNotNone(run.completed_at)
         self.assertIn("Unable to enqueue", run.log)
 
+    def test_enqueue_settlement_failure_is_reported_at_outer_commit(self):
+        enqueue_error = RuntimeError("enqueue failed")
+
+        with (
+            mock.patch("djdesk.inspector.forms.execute_workspace_task") as task,
+            mock.patch.object(QuerySet, "update", side_effect=OperationalError("update failed")),
+            mock.patch(
+                "djdesk.inspector.forms.logger.exception", side_effect=RuntimeError("log failed")
+            ) as log_failure,
+            self.assertRaisesMessage(
+                ValidationError, "failure settlement could not be confirmed"
+            ) as raised,
+        ):
+            task.enqueue.side_effect = enqueue_error
+            with transaction.atomic():
+                run = self.form().save()
+                task.enqueue.assert_not_called()
+
+        task.enqueue.assert_called_once_with(run.pk, database="default")
+        self.assertIs(raised.exception.__cause__, enqueue_error)
+        log_failure.assert_called_once()
+        self.assertEqual(log_failure.call_args.args[1], run.pk)
+        run.refresh_from_db()
+        self.assertEqual(run.status, WorkspaceTaskRun.Status.REQUESTED)
+
     def test_explicit_recovery_retains_log_and_never_replays(self):
         run = WorkspaceTaskRun.objects.create(workspace=self.workspace, preset=self.preset)
         run.mark_running()
@@ -268,6 +293,31 @@ class TaskLifecycleTests(TransactionTestCase):
         diagnostic = "Command execution failed unexpectedly: BrokenDiagnosticError"
         self.assertEqual(run.metadata["command"]["error"], diagnostic)
         self.assertIn(diagnostic, run.log)
+
+    def test_fallback_write_and_logging_failures_preserve_command_error(self):
+        run = WorkspaceTaskRun.objects.create(workspace=self.workspace, preset=self.preset)
+        command_error = ValueError("command failed")
+        update = QuerySet.update
+
+        def fail_fallback_update(queryset, **fields):
+            if fields.get("status") == WorkspaceTaskRun.Status.FAILED:
+                raise OperationalError("fallback write failed")
+            return update(queryset, **fields)
+
+        with (
+            mock.patch("djdesk.inspector.tasks.run_command", side_effect=command_error),
+            mock.patch.object(QuerySet, "update", autospec=True, side_effect=fail_fallback_update),
+            mock.patch(
+                "djdesk.inspector.tasks.logger.exception", side_effect=RuntimeError("log failed")
+            ) as log_failure,
+            self.assertRaises(ValueError) as raised,
+        ):
+            execute_workspace_task.call(run.pk)
+
+        self.assertIs(raised.exception, command_error)
+        log_failure.assert_called_once()
+        run.refresh_from_db()
+        self.assertEqual(run.status, WorkspaceTaskRun.Status.RUNNING)
 
     def test_recovery_before_terminal_publication_wins(self):
         run = WorkspaceTaskRun.objects.create(workspace=self.workspace, preset=self.preset)
@@ -597,3 +647,23 @@ class TaskLifecycleTests(TransactionTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("Unable to dispatch", response.content.decode())
         self.assertEqual(WorkspaceTaskRun.objects.get().status, "failed")
+
+    def test_view_reports_unconfirmed_enqueue_failure_settlement(self):
+        with (
+            mock.patch("djdesk.inspector.forms.execute_workspace_task") as task,
+            mock.patch.object(QuerySet, "update", side_effect=OperationalError("update failed")),
+        ):
+            task.enqueue.side_effect = RuntimeError("enqueue failed")
+            response = self.client.post(
+                reverse("inspector:task-run-create"),
+                {"workspace": self.workspace.slug, "preset": self.preset.key, "confirm_safe": "on"},
+                headers={"X-DJDesk-Task-Response": "receipt"},
+            )
+
+        run = WorkspaceTaskRun.objects.get()
+        task.enqueue.assert_called_once_with(run.pk, database="default")
+        self.assertEqual(run.status, WorkspaceTaskRun.Status.REQUESTED)
+        self.assertEqual(response.status_code, 400)
+        (message,) = response.json()["errors"]["__all__"]
+        self.assertIn(f"task run {run.pk}", message)
+        self.assertIn("Dispatch and failure settlement could not be confirmed", message)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from contextlib import suppress
 from typing import Any
 
 from django.conf import settings
@@ -118,7 +119,8 @@ def _record_unexpected_failure(run: WorkspaceTaskRun, error: BaseException | Non
             metadata={**(run.metadata or {}), "command": command},
         )
     except Exception:
-        logger.exception("Unable to record failure of workspace task run %s", run.pk)
+        with suppress(Exception):
+            logger.exception("Unable to record failure of workspace task run %s", run.pk)
 
 
 @task()

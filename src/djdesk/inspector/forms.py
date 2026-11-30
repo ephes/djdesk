@@ -166,21 +166,35 @@ class TaskRunForm(forms.Form):
             nonlocal dispatch_failed
             try:
                 result = execute_workspace_task.enqueue(run.pk, database=run._state.db)
-            except Exception:
+            except Exception as enqueue_error:
                 # Immediate backends can raise after claiming/executing the command.
                 # Only settle a run which no worker has claimed.
-                unclaimed_run = WorkspaceTaskRun.objects.using(run._state.db).filter(
-                    pk=run.pk, status=WorkspaceTaskRun.Status.REQUESTED
-                )
-                settled = unclaimed_run.update(
-                    status=WorkspaceTaskRun.Status.FAILED,
-                    completed_at=timezone.now(),
-                    progress=100,
-                    log=WorkspaceTaskRun.clamp_log(
-                        "Unable to enqueue task; please try again later.",
-                        settings.INSPECTOR_TASK_LOG_BYTES,
-                    ),
-                )
+                try:
+                    unclaimed_run = WorkspaceTaskRun.objects.using(run._state.db).filter(
+                        pk=run.pk, status=WorkspaceTaskRun.Status.REQUESTED
+                    )
+                    settled = unclaimed_run.update(
+                        status=WorkspaceTaskRun.Status.FAILED,
+                        completed_at=timezone.now(),
+                        progress=100,
+                        log=WorkspaceTaskRun.clamp_log(
+                            "Unable to enqueue task; please try again later.",
+                            settings.INSPECTOR_TASK_LOG_BYTES,
+                        ),
+                    )
+                except Exception:
+                    with suppress(Exception):
+                        logger.exception(
+                            "Task run %s: enqueue failed and failure settlement "
+                            "could not be recorded",
+                            run.pk,
+                        )
+                    message = (
+                        f"Enqueue reported an error for task run {run.pk}. "
+                        "Dispatch and failure settlement could not be confirmed. "
+                        "Check task history before retrying."
+                    )
+                    raise forms.ValidationError({"__all__": [message]}) from enqueue_error
                 dispatch_failed = bool(settled)
             else:
                 try:

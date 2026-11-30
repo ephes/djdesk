@@ -467,10 +467,14 @@ retried (up to three attempts) before the inventory is reported as unavailable.
 Only the selected files are reopened for current regular-file admission and modification
 times. Directory changes invalidate the window; editing file contents does not require
 a new scan. `data_lab.notebooks_incomplete` and the drawer notice indicate a limited or
-unavailable inventory. The drawer retains known entries during incomplete polls and adds
-or updates entries returned by those polls. A complete inventory replaces the list and
-can confirm removals. Polls keep an already open notebook even if it is outside their
-window. All files remain untouched, and direct viewer URLs for existing files continue to work.
+unavailable inventory. During incomplete polls, the drawer keeps at most 50 rows.
+It gives retention priority to the open notebook's row, then the current poll's
+results in their reported order, then previously listed rows in their existing order.
+Incomplete polls keep the open preview even if it is outside their window.
+A complete poll replaces the list. When the open notebook is absent, the drawer
+previews the first remaining notebook or clears the preview if the inventory is empty.
+A poll that started before a newer export or selection keeps that preview.
+Direct viewer URLs for existing files continue to work.
 Entries whose modification time is nonfinite or cannot be displayed as a UTC date
 in years 1–9999 are omitted and mark the inventory incomplete. Valid siblings remain
 visible; no current or epoch time is substituted. A valid epoch timestamp is preserved.

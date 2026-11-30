@@ -87,6 +87,7 @@ class InspectorUI {
     this.docsBaseUrl = root?.dataset.docsBaseUrl || '';
     this.dataLabForm = root?.querySelector('[data-data-lab-form]');
     this.dataLabList = root?.querySelector('[data-data-lab-list]');
+    this.dataLabNotebookLimit = Number(this.dataLabList?.dataset.notebookLimit) || 50;
     this.dataLabNotebooks = new Map();
     for (const button of this.dataLabList?.querySelectorAll('[data-notebook-slug]') ?? []) {
       const { notebookSlug, notebookUrl } = button.dataset;
@@ -100,9 +101,10 @@ class InspectorUI {
     this.dataLabViewer = root?.querySelector('[data-data-lab-viewer]');
     this.dataLabFrame = root?.querySelector('[data-data-lab-frame]');
     this.dataLabEmpty = root?.querySelector('[data-data-lab-empty]');
-    this.activeNotebookSlug = '';
+    this.activeNotebookSlug = this.dataLabNotebooks.keys().next().value || '';
     this.dataLabExportPending = false;
     this.notebookSelectionGeneration = 0;
+    this.notebookPreviewEpoch = 0;
     this.dataLabIncomplete = root?.querySelector('[data-data-lab-incomplete]');
     this.nativeBridge = window.djdeskNative || null;
   }
@@ -513,6 +515,8 @@ class InspectorUI {
       return;
     }
     owner.refreshPending = false;
+    // A poll must not retire a preview opened after it started (e.g. a fresh export).
+    const previewEpoch = this.notebookPreviewEpoch || 0;
     const controller = new AbortController();
     const { signal } = controller;
     owner.controller = controller;
@@ -534,7 +538,7 @@ class InspectorUI {
       })();
       // Include the body read in the deadline and release the slot on retirement.
       const payload = await Promise.race([request, aborted]);
-      if (owner === this.workspacePoll) this.updateFromPayload(payload);
+      if (owner === this.workspacePoll) this.updateFromPayload(payload, { previewEpoch });
     } catch {
       if (owner === this.workspacePoll) this.toggleConnection(false);
     } finally {
@@ -544,7 +548,7 @@ class InspectorUI {
     }
   }
 
-  updateFromPayload(payload) {
+  updateFromPayload(payload, { previewEpoch } = {}) {
     if (!payload) return;
     this.toggleConnection(true);
     if (this.metadataRepairNotice && 'metadata_needs_repair' in payload) {
@@ -556,7 +560,7 @@ class InspectorUI {
     this.updateLogs(payload.log_excerpt || []);
     this.updateTasks(payload.tasks || []);
     this.applySchema(payload.schema || null);
-    this.updateDataLab(payload.data_lab || null);
+    this.updateDataLab(payload.data_lab || null, { previewEpoch });
     this.refreshIcons();
   }
 
@@ -914,30 +918,50 @@ class InspectorUI {
     });
   }
 
-  updateDataLab(data) {
+  updateDataLab(data, { previewEpoch } = {}) {
     if (!data) return;
     if (data.templates) this.updateTemplateOptions(data.templates);
     if (this.dataLabIncomplete && 'notebooks_incomplete' in data) {
       this.dataLabIncomplete.hidden = !data.notebooks_incomplete;
     }
     const selected = data.notebooks?.find((nb) => nb.slug === data.selected_notebook);
-    if (data.selected_notebook && (data.selected_notebook_url || selected?.viewer_url)) {
-      this.openNotebook(data.selected_notebook_url || selected.viewer_url, data.selected_notebook);
+    const selectedUrl = data.selected_notebook && (data.selected_notebook_url || selected?.viewer_url);
+    if (selectedUrl) {
+      this.openNotebook(selectedUrl, data.selected_notebook);
     }
     // A committed export receipt can omit the optional inventory. Polling refreshes it.
     if (!('notebooks' in data)) return;
     // Only complete inventories can confirm the removal of a previously seen file.
-    if (!data.notebooks_incomplete) this.dataLabNotebooks = new Map();
-    for (const notebook of data.notebooks || []) {
-      this.dataLabNotebooks.set(notebook.slug, notebook);
+    const observed = new Map((data.notebooks || []).map((notebook) => [notebook.slug, notebook]));
+    if (data.notebooks_incomplete) {
+      for (const [slug, notebook] of observed) this.dataLabNotebooks.set(slug, notebook);
+      if (this.dataLabNotebooks.size > this.dataLabNotebookLimit) {
+        const active = this.dataLabNotebooks.get(this.activeNotebookSlug);
+        // Rank retention separately from the stable display order.
+        const priority = new Set([
+          ...(active ? [active.slug] : []),
+          ...observed.keys(),
+          ...this.dataLabNotebooks.keys(),
+        ]);
+        for (const slug of [...priority].slice(this.dataLabNotebookLimit)) {
+          this.dataLabNotebooks.delete(slug);
+        }
+      }
+    } else {
+      this.dataLabNotebooks = observed;
     }
     const notebooks = [...this.dataLabNotebooks.values()];
     this.renderDataLabList(notebooks);
-    if (this.activeNotebookSlug) return;
+    const previewChanged = previewEpoch !== undefined
+      && previewEpoch !== (this.notebookPreviewEpoch || 0);
+    if (this.activeNotebookSlug && (selectedUrl || data.notebooks_incomplete || previewChanged
+      || this.dataLabNotebooks.has(this.activeNotebookSlug))) return;
     if (notebooks.length) {
       const first = notebooks[0];
       this.openNotebook(first.viewer_url, first.slug);
     } else {
+      if (this.activeNotebookSlug && this.dataLabFrame) this.dataLabFrame.src = 'about:blank';
+      this.activeNotebookSlug = '';
       this.dataLabViewer?.setAttribute('hidden', 'hidden');
     }
   }
@@ -1089,6 +1113,7 @@ class InspectorUI {
 
   openNotebook(url, slug) {
     if (!this.dataLabViewer || !this.dataLabFrame || !url) return;
+    this.notebookPreviewEpoch = (this.notebookPreviewEpoch || 0) + 1;
     this.activeNotebookSlug = slug || '';
     this.dataLabViewer.removeAttribute('hidden');
     if (this.dataLabFrame.src !== url) {

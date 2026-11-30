@@ -7,6 +7,9 @@ Unreleased
 Fixed
 ~~~~~
 
+- Replace the Data Lab preview when a complete poll confirms the open notebook
+  is gone. Clear the preview if the inventory is empty. Polls that started before
+  a newer export or selection keep that preview.
 - Confirm Inspector task submissions with a compact task ID receipt before
   polling for workspace status, even when the full status exceeds the renderer's
   response limit.
@@ -19,8 +22,8 @@ Fixed
   moving the live bundle, preserving it on short writes or invalid readback.
 - Bound offline docs recovery receipt reads to 4 KiB and refuse receipts that
   change before recovery can use them.
-- Preserve known Data Lab notebooks during incomplete inventory refreshes and remove
-  absent entries when a complete inventory arrives.
+- Limit Data Lab to 50 notebook rows across incomplete polls, prioritizing the open
+  notebook and the latest results. A complete inventory removes absent entries.
 - Limit task notification status tracking to the current dashboard poll window.
 - Display escaped, labeled raw cells in Data Lab previews and include their markup in
   the HTML budget. Refuse previews with missing or unsupported cell types.

@@ -208,7 +208,7 @@ test('reexport opens the newly selected notebook while retaining the old listing
   assert.equal(ui.activeNotebookSlug, 'schema-audit-3');
 });
 
-test('an exported notebook outside the window opens directly and older polls retain it', () => {
+test('an exported notebook outside the window opens directly and partial polls retain it', () => {
   const ui = Object.create(InspectorUI.prototype);
   ui.dataLabNotebooks = new Map();
   ui.activeNotebookSlug = 'log-study';
@@ -220,8 +220,8 @@ test('an exported notebook outside the window opens directly and older polls ret
     selected_notebook_url: '/new-9', notebooks: [], notebooks_incomplete: true });
   assert.equal(ui.activeNotebookSlug, 'schema-audit-9');
   assert.equal(ui.url, '/new-9');
-  ui.updateDataLab({ notebooks: [{ slug: 'old', viewer_url: '/old' }] });
-  ui.updateDataLab({ notebooks: [] });
+  ui.updateDataLab({ notebooks: [{ slug: 'old', viewer_url: '/old' }], notebooks_incomplete: true });
+  ui.updateDataLab({ notebooks: [], notebooks_incomplete: true });
   assert.equal(ui.activeNotebookSlug, 'schema-audit-9');
 });
 
@@ -249,9 +249,91 @@ test('incomplete inventory polls keep known notebooks until a complete inventory
   ui.updateDataLab({ notebooks: [added, updated], notebooks_incomplete: false });
   assert.deepEqual(ui.visible, [added, updated]);
   assert.equal(ui.dataLabIncomplete.hidden, true);
+  assert.equal(ui.activeNotebookSlug, 'known', 'complete inventory still includes the open notebook');
+});
+
+test('a complete poll replaces a removed preview or clears the iframe when empty', () => {
+  const ui = Object.create(InspectorUI.prototype);
+  ui.dataLabViewer = {
+    hidden: true,
+    setAttribute() { this.hidden = true; },
+    removeAttribute() { this.hidden = false; },
+  };
+  ui.dataLabFrame = { src: 'about:blank' };
+  const selected = { slug: 'selected', viewer_url: '/selected' };
+  const remaining = { slug: 'remaining', viewer_url: '/remaining' };
+  ui.updateDataLab({ notebooks: [remaining, selected], notebooks_incomplete: false });
+  ui.openNotebook(selected.viewer_url, selected.slug);
+
+  ui.updateDataLab({ notebooks: [remaining], notebooks_incomplete: true });
+  assert.equal(ui.activeNotebookSlug, 'selected');
+  assert.equal(ui.dataLabFrame.src, '/selected');
+
+  ui.updateDataLab({ notebooks: [remaining], notebooks_incomplete: false });
+  assert.equal(ui.activeNotebookSlug, 'remaining');
+  assert.equal(ui.dataLabFrame.src, '/remaining');
+  assert.equal(ui.dataLabViewer.hidden, false);
+
   ui.updateDataLab({ notebooks: [], notebooks_incomplete: false });
-  assert.deepEqual(ui.visible, []);
-  assert.equal(ui.activeNotebookSlug, 'known', 'inventory updates keep the open viewer');
+  assert.equal(ui.activeNotebookSlug, '');
+  assert.equal(ui.dataLabFrame.src, 'about:blank');
+  assert.equal(ui.dataLabViewer.hidden, true);
+});
+
+test('a complete poll that started before an export keeps the exported preview', () => {
+  const ui = Object.create(InspectorUI.prototype);
+  ui.dataLabViewer = {
+    hidden: true,
+    setAttribute() { this.hidden = true; },
+    removeAttribute() { this.hidden = false; },
+  };
+  ui.dataLabFrame = { src: 'about:blank' };
+  const old = { slug: 'old', viewer_url: '/old' };
+  const fresh = { slug: 'fresh', viewer_url: '/fresh' };
+  ui.updateDataLab({ notebooks: [old], notebooks_incomplete: false });
+  const pollEpoch = ui.notebookPreviewEpoch;
+  ui.updateDataLab({ selected_notebook: 'fresh', selected_notebook_url: '/fresh',
+    notebooks: [old, fresh], notebooks_incomplete: false });
+
+  ui.updateDataLab({ notebooks: [old], notebooks_incomplete: false }, { previewEpoch: pollEpoch });
+  assert.equal(ui.activeNotebookSlug, 'fresh');
+  assert.equal(ui.dataLabFrame.src, '/fresh');
+
+  ui.updateDataLab({ notebooks: [old], notebooks_incomplete: false },
+    { previewEpoch: ui.notebookPreviewEpoch });
+  assert.equal(ui.activeNotebookSlug, 'old', 'a poll started after the export confirms removal');
+  assert.equal(ui.dataLabFrame.src, '/old');
+});
+
+test('disjoint partial polls cap rendered notebooks and prioritize the active row and current results', () => {
+  const ui = Object.create(InspectorUI.prototype);
+  ui.dataLabNotebookLimit = 3;
+  ui.dataLabIncomplete = { hidden: true };
+  ui.dataLabList = { querySelectorAll: () => [] };
+  ui.dataLabViewer = { removeAttribute() {} };
+  ui.dataLabFrame = { src: 'about:blank' };
+  ui.escape = (value) => String(value);
+  const notebook = (slug) => ({ slug, viewer_url: '/' + slug, title: slug });
+  const rows = () => Array.from(ui.dataLabList.innerHTML.matchAll(/data-notebook-slug="([^"]+)"/g),
+    (match) => match[1]);
+  ui.updateDataLab({
+    notebooks: ['selected', 'old-a', 'old-b'].map(notebook), notebooks_incomplete: false,
+  });
+  for (let poll = 0; poll < 10; poll++) {
+    const current = ['a', 'b', 'c'].map((suffix) => `poll-${poll}-${suffix}`);
+    ui.updateDataLab({ notebooks: current.map(notebook), notebooks_incomplete: true });
+    assert.deepEqual(rows(), ['selected', ...current.slice(0, 2)]);
+    assert.equal(ui.dataLabFrame.src, '/selected');
+    assert.equal(ui.dataLabIncomplete.hidden, false);
+  }
+  ui.updateDataLab({ notebooks: [notebook('latest')], notebooks_incomplete: true });
+  assert.deepEqual(rows(), ['selected', 'poll-9-a', 'latest']);
+  assert.equal(ui.dataLabIncomplete.hidden, false);
+
+  ui.updateDataLab({ notebooks: [notebook('latest')], notebooks_incomplete: false });
+  assert.deepEqual(rows(), ['latest']);
+  assert.equal(ui.dataLabFrame.src, '/latest');
+  assert.equal(ui.dataLabIncomplete.hidden, true);
 });
 
 test('a minimal committed receipt opens its file and retains optional inventory state', () => {

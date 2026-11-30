@@ -103,6 +103,7 @@ class DashboardView(TemplateView):
                 "task_form": TaskRunForm(
                     initial={"workspace": workspace.slug if workspace else None}
                 ),
+                "data_lab_notebook_limit": data_lab.EXPORT_RESULT_LIMIT,
                 "data_lab_payload": (
                     workspace_data_lab_payload(workspace)
                     if workspace

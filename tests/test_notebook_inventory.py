@@ -137,6 +137,13 @@ class NotebookInventoryTests(TestCase):
         self.assertEqual([entry["slug"] for entry in payload["notebooks"]], ["schema-audit"])
         self.assertFalse(payload["notebooks_incomplete"])
 
+    def test_drawer_uses_the_backend_inventory_result_limit(self):
+        with mock.patch.object(data_lab, "EXPORT_RESULT_LIMIT", 3):
+            response = self.client.get(
+                reverse("inspector:dashboard"), {"workspace": self.workspace.slug}
+            )
+        self.assertContains(response, 'data-notebook-limit="3"')
+
     def test_nonnotebook_entries_also_consume_the_scan_budget(self):
         for index in range(1000):
             (self.directory / f"ignored-{index}").touch()

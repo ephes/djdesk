@@ -112,6 +112,26 @@ class TaskLifecycleTests(TransactionTestCase):
         self.assertIsNotNone(run.completed_at)
         self.assertIn("Unable to enqueue", run.log)
 
+    def test_enqueue_settlement_failure_is_reported_at_outer_commit(self):
+        enqueue_error = RuntimeError("enqueue failed")
+
+        with (
+            mock.patch("djdesk.inspector.forms.execute_workspace_task") as task,
+            mock.patch.object(QuerySet, "update", side_effect=OperationalError("update failed")),
+            self.assertRaisesMessage(
+                ValidationError, "failure settlement could not be confirmed"
+            ) as raised,
+        ):
+            task.enqueue.side_effect = enqueue_error
+            with transaction.atomic():
+                run = self.form().save()
+                task.enqueue.assert_not_called()
+
+        task.enqueue.assert_called_once_with(run.pk, database="default")
+        self.assertIs(raised.exception.__cause__, enqueue_error)
+        run.refresh_from_db()
+        self.assertEqual(run.status, WorkspaceTaskRun.Status.REQUESTED)
+
     def test_explicit_recovery_retains_log_and_never_replays(self):
         run = WorkspaceTaskRun.objects.create(workspace=self.workspace, preset=self.preset)
         run.mark_running()
@@ -622,3 +642,23 @@ class TaskLifecycleTests(TransactionTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("Unable to dispatch", response.content.decode())
         self.assertEqual(WorkspaceTaskRun.objects.get().status, "failed")
+
+    def test_view_reports_unconfirmed_enqueue_failure_settlement(self):
+        with (
+            mock.patch("djdesk.inspector.forms.execute_workspace_task") as task,
+            mock.patch.object(QuerySet, "update", side_effect=OperationalError("update failed")),
+        ):
+            task.enqueue.side_effect = RuntimeError("enqueue failed")
+            response = self.client.post(
+                reverse("inspector:task-run-create"),
+                {"workspace": self.workspace.slug, "preset": self.preset.key, "confirm_safe": "on"},
+                headers={"X-DJDesk-Task-Response": "receipt"},
+            )
+
+        run = WorkspaceTaskRun.objects.get()
+        task.enqueue.assert_called_once_with(run.pk, database="default")
+        self.assertEqual(run.status, WorkspaceTaskRun.Status.REQUESTED)
+        self.assertEqual(response.status_code, 400)
+        (message,) = response.json()["errors"]["__all__"]
+        self.assertIn(f"task run {run.pk}", message)
+        self.assertIn("Dispatch and failure settlement could not be confirmed", message)

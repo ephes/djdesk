@@ -292,6 +292,11 @@ In autocommit, an enqueue error before any worker claimed the run returns HTTP 4
 The immediate backend executes after commit and can return a finished outcome;
 the database backend queues the committed ID for workers. An enqueue error marks
 only an unclaimed request failed, preserving a worker's running or completed outcome.
+If that update also fails, the response names the saved run ID and reports that
+dispatch and failure settlement are unconfirmed. In autocommit this is HTTP 400.
+For a caller that owns an outer transaction, the error is raised at commit after
+the run has been saved. Check the run's history before retrying. Use the existing
+recovery command for an abandoned run after verifying worker and command shutdown.
 Poll task status for the final outcome, including deferred enqueue failures.
 The Inspector sends `X-DJDesk-Task-Response: receipt` to request HTTP 201 with just
 the saved `task_run.id`. The task form confirms the ID and offers **View task log**,

@@ -7,6 +7,8 @@ Unreleased
 Fixed
 ~~~~~
 
+- Sync the offline docs recovery receipt before moving the live bundle and
+  persist the swap or restoration before retiring recovery data.
 - Preserve Data Lab keyboard focus across notebook polls. When the focused row
   disappears, focus moves to the first remaining notebook or the empty list.
 - Clear Data Lab export choices when a poll reports an empty template inventory.

@@ -16,6 +16,7 @@ from pathlib import Path
 from filelock import FileLock
 
 from djdesk.docs_bundle import REQUIRED_HTML_FILES
+from djdesk.inspector.filesystem import sync_descriptor
 
 MAX_RECOVERY_RECEIPT_BYTES = 4096
 
@@ -63,13 +64,13 @@ def _check_receipt_generation(receipt: Path, expected: tuple[int, ...]) -> None:
 
 
 def _read_recovery_receipt(
-    dest: Path, receipt: Path
+    dest: Path, receipt: Path, *, persist: bool = False
 ) -> tuple[str, list[int], list[int], tuple[int, ...]]:
     initial = receipt.lstat()
     if not stat.S_ISREG(initial.st_mode):
         raise ValueError("Recovery receipt must be a regular file")
 
-    flags = os.O_RDONLY
+    flags = os.O_RDWR if persist else os.O_RDONLY
     for flag in ("O_NOFOLLOW", "O_NONBLOCK", "O_BINARY"):
         flags |= getattr(os, flag, 0)
     fd = os.open(receipt, flags)
@@ -83,6 +84,8 @@ def _read_recovery_receipt(
         data = os.read(fd, opened.st_size + 1)
         if len(data) != opened.st_size or _receipt_generation(os.fstat(fd)) != generation:
             raise ValueError("Recovery receipt changed or could not be read completely")
+        if persist:
+            sync_descriptor(fd)
         _check_receipt_generation(receipt, generation)
     finally:
         os.close(fd)
@@ -111,6 +114,28 @@ def _read_recovery_receipt(
     return work_name, old, new, generation
 
 
+def _sync_directory(path: Path) -> None:
+    if os.name == "nt":
+        raise OSError("Durable offline docs replacement requires directory fsync")
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        sync_descriptor(fd)
+    finally:
+        os.close(fd)
+
+
+def _sync_swap_directories(work: Path) -> None:
+    # Both sides of the cross-directory renames must be durable.
+    _sync_directory(work)
+    _sync_directory(work.parent)
+
+
+def _retire_receipt(receipt: Path) -> None:
+    receipt.unlink()
+    # A crash must not bring back a receipt after the workspace is removed.
+    _sync_directory(receipt.parent)
+
+
 def _recover_destination(dest: Path, receipt: Path) -> None:
     if not os.path.lexists(receipt):
         return
@@ -129,8 +154,9 @@ def _recover_destination(dest: Path, receipt: Path) -> None:
             os.replace(backup, dest)
         elif (live, saved) not in ((old, None), (new, old)):
             raise ValueError(f"Unexpected bundle or backup in {work}")
+        _sync_swap_directories(work)
         _check_receipt_generation(receipt, generation)
-        receipt.unlink()
+        _retire_receipt(receipt)
     except (OSError, ValueError) as error:
         error.add_note(f"Inspect {receipt} and its publication workspace with publishers stopped.")
         raise
@@ -181,7 +207,7 @@ def _prepare_destination(source: Path, dest: Path) -> None:
                 if intent.write_text(payload, encoding="utf-8") != len(payload):
                     raise ValueError("Incomplete recovery intent write")
                 work_name, recorded_old, recorded_new, generation = _read_recovery_receipt(
-                    dest, intent
+                    dest, intent, persist=True
                 )
                 if (work_name, recorded_old, recorded_new) != expected:
                     raise ValueError("Staged recovery intent does not match publication identities")
@@ -192,6 +218,7 @@ def _prepare_destination(source: Path, dest: Path) -> None:
                 except BaseException:
                     recovery_pending = os.path.lexists(receipt)
                     raise
+                _sync_directory(dest.parent)
             try:
                 if old is not None:
                     os.replace(dest, backup)
@@ -202,23 +229,30 @@ def _prepare_destination(source: Path, dest: Path) -> None:
                         if _directory_identity(dest) is None and _directory_identity(backup) == old:
                             os.replace(backup, dest)
                         if _directory_identity(dest) == old and not os.path.lexists(backup):
-                            receipt.unlink()
+                            _sync_swap_directories(work)
+                            _retire_receipt(receipt)
                             recovery_pending = False
                     except BaseException as restore_error:
                         error.add_note(f"Restoration failed: {restore_error}")
                 raise
             promoted = True
             if recovery_pending:
-                receipt.unlink()
+                _sync_swap_directories(work)
+                _retire_receipt(receipt)
                 recovery_pending = False
             shutil.rmtree(work)
     except BaseException as error:
-        if promoted:
+        if promoted and recovery_pending:
+            error.add_note(
+                f"New bundle visible at {dest}. Publication durability is uncertain. "
+                f"Inspect retained workspace {work} and any receipt at {receipt}."
+            )
+        elif promoted:
             error.add_note(
                 f"New bundle installed at {dest}; leftover workspace {work} may be incomplete"
             )
         elif recovery_pending:
-            error.add_note(f"Recovery copy retained at {backup}. See {receipt}")
+            error.add_note(f"Inspect {receipt} and any backup at {backup}. Workspace retained.")
         else:
             try:
                 shutil.rmtree(work)

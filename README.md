@@ -134,7 +134,15 @@ the replacement identity and the workspace in a sibling `.docs_bundle.recovery.j
 receipt. The publisher checks the staged write count and reads the receipt back to
 verify the workspace and both directory identities before publishing the receipt
 or moving the live bundle. If verification fails, the live bundle stays in place
-and a retry can publish normally. The next invocation reconciles a published receipt
+and a retry can publish normally. Before the first bundle rename, the publisher
+syncs the receipt file and its published name in the destination parent.
+After a swap or restoration, it syncs both rename directories before removing
+the receipt, then syncs the removal before cleaning up the workspace.
+If a sync fails after the receipt is published, the workspace is retained.
+If the replacement is already visible, the error reports uncertain durability.
+Inspect the reported paths before retrying. Replacing an existing bundle and
+settling its recovery require filesystem support for directory fsync.
+The next invocation reconciles a published receipt
 under the same lock before checking the build input. If the public name is absent,
 it restores the recorded, complete backup.
 If the replacement is already installed, it keeps that generation. Recovered staging

@@ -164,6 +164,13 @@ Before replacing the existing bundle, the publisher checks that the staged index
 search index, and required Furo and project assets are nonempty files. If the check
 fails, rebuild with ``just docs-html`` and retry with the rebuilt HTML directory.
 
+The publisher syncs the recovery receipt and its directory before moving an
+existing bundle. It syncs both directories involved in the swap before removing
+the receipt and syncs that removal before deleting the backup. A sync failure
+after receipt publication retains the workspace for inspection. A visible
+replacement can have uncertain durability. Replacement and recovery require
+directory fsync support.
+
 If a publisher is interrupted, the next invocation uses the sibling recovery receipt
 to restore a verified backup or keep the completed replacement before checking the
 new input. Retained paths are reported. Stop publishers before inspecting ambiguous

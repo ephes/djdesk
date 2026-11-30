@@ -5,6 +5,7 @@ import json
 import multiprocessing
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -244,6 +245,109 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
         self.assertEqual((self.dest / "index.html").read_text(), "new")
         self.assertFalse(receipt.exists())
         self.assert_no_staging()
+
+    def test_syncs_receipt_and_swap_before_retiring_recovery_data(self):
+        events = []
+        parent_inode = self.root.stat().st_ino
+        fsync, rename, replace, unlink = os.fsync, os.rename, os.replace, Path.unlink
+
+        def record_sync(fd):
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode):
+                events.append("sync receipt")
+            else:
+                events.append("sync parent" if info.st_ino == parent_inode else "sync work")
+            return fsync(fd)
+
+        def record_rename(source, target):
+            events.append("publish receipt")
+            return rename(source, target)
+
+        def record_replace(source, target):
+            events.append(f"move to {target.name}")
+            return replace(source, target)
+
+        def record_unlink(path, *args, **kwargs):
+            events.append("unlink receipt")
+            return unlink(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(bundle_docs.os, "fsync", side_effect=record_sync),
+            mock.patch.object(bundle_docs.os, "rename", side_effect=record_rename),
+            mock.patch.object(bundle_docs.os, "replace", side_effect=record_replace),
+            mock.patch.object(Path, "unlink", autospec=True, side_effect=record_unlink),
+        ):
+            self._run_main()
+
+        self.assertEqual(
+            events,
+            [
+                "sync receipt",
+                "publish receipt",
+                "sync parent",
+                "move to backup",
+                "move to bundle",
+                "sync work",
+                "sync parent",
+                "unlink receipt",
+                "sync parent",
+            ],
+        )
+
+    def test_sync_failures_preserve_complete_bundles(self):
+        fsync = os.fsync
+        for failed_call in range(1, 6):
+            with self.subTest(failed_call=failed_call), tempfile.TemporaryDirectory() as path:
+                parent = Path(path).resolve()
+                dest = parent / "bundle"
+                receipt = parent / ".bundle.recovery.json"
+                _write_sphinx_build(dest, "old")
+                calls = 0
+                error = OSError("sync failed")
+
+                def fail_sync(fd):
+                    nonlocal calls
+                    calls += 1
+                    if calls == failed_call:
+                        raise error
+                    return fsync(fd)
+
+                with mock.patch.object(bundle_docs.os, "fsync", side_effect=fail_sync):
+                    with self.assertRaises(OSError) as caught:
+                        bundle_docs._prepare_destination(self.source, dest)
+                self.assertIs(caught.exception, error)
+                self.assertEqual(receipt.exists(), failed_call in (2, 3, 4))
+                backups = list(parent.glob(".bundle-publish-*/backup"))
+                self.assertEqual(len(backups), int(failed_call >= 3))
+                if backups:
+                    for member in bundle_docs.REQUIRED_HTML_FILES:
+                        self.assertEqual((backups[0] / member).read_text(), "old")
+                if failed_call == 1:
+                    self.assertEqual(list(parent.glob(".bundle-publish-*")), [])
+                with self.assertRaises(FileNotFoundError):
+                    bundle_docs._prepare_destination(parent / "missing", dest)
+                self.assertFalse(receipt.exists())
+                for member in bundle_docs.REQUIRED_HTML_FILES:
+                    self.assertEqual(
+                        (dest / member).read_text(), "old" if failed_call <= 2 else "new"
+                    )
+
+    def test_recovery_sync_failure_keeps_receipt_after_restoring_old_bundle(self):
+        self._interrupt_publication("backup")
+        receipt = self.root / ".bundle.recovery.json"
+        error = OSError("recovery sync failed")
+
+        with mock.patch.object(bundle_docs.os, "fsync", side_effect=error):
+            with self.assertRaises(OSError) as caught:
+                bundle_docs._prepare_destination(self.root / "missing", self.dest)
+        self.assertIs(caught.exception, error)
+        self.assert_old()
+        self.assertTrue(receipt.is_file())
+
+        with self.assertRaises(FileNotFoundError):
+            bundle_docs._prepare_destination(self.root / "missing", self.dest)
+        self.assert_old()
+        self.assertFalse(receipt.exists())
 
     def test_swap_failures_restore_old_or_report_recovery(self):
         for failures in ({1}, {2}, {2, 3}):

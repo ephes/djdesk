@@ -269,6 +269,31 @@ class TaskLifecycleTests(TransactionTestCase):
         self.assertEqual(run.metadata["command"]["error"], diagnostic)
         self.assertIn(diagnostic, run.log)
 
+    def test_fallback_write_and_logging_failures_preserve_command_error(self):
+        run = WorkspaceTaskRun.objects.create(workspace=self.workspace, preset=self.preset)
+        command_error = ValueError("command failed")
+        update = QuerySet.update
+
+        def fail_fallback_update(queryset, **fields):
+            if fields.get("status") == WorkspaceTaskRun.Status.FAILED:
+                raise OperationalError("fallback write failed")
+            return update(queryset, **fields)
+
+        with (
+            mock.patch("djdesk.inspector.tasks.run_command", side_effect=command_error),
+            mock.patch.object(QuerySet, "update", autospec=True, side_effect=fail_fallback_update),
+            mock.patch(
+                "djdesk.inspector.tasks.logger.exception", side_effect=RuntimeError("log failed")
+            ) as log_failure,
+            self.assertRaises(ValueError) as raised,
+        ):
+            execute_workspace_task.call(run.pk)
+
+        self.assertIs(raised.exception, command_error)
+        log_failure.assert_called_once()
+        run.refresh_from_db()
+        self.assertEqual(run.status, WorkspaceTaskRun.Status.RUNNING)
+
     def test_recovery_before_terminal_publication_wins(self):
         run = WorkspaceTaskRun.objects.create(workspace=self.workspace, preset=self.preset)
         finish = WorkspaceTaskRun.mark_finished

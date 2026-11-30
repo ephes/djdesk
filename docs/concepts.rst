@@ -53,7 +53,9 @@ or ``--deploy``). Options that write files or load other modules, such as ``dump
 Each command owns a process group. On completion, timeout, or a failure while its output is being
 logged, the whole group receives ``SIGTERM`` and, two seconds later, ``SIGKILL``; the output pipe is
 closed and the child is reaped. On Windows ``taskkill /T /F`` stops the tree below a still-running
-child. Unexpected failures mark the run as failed and keep the original error.
+child. After an unexpected failure, the worker attempts to mark the run as failed.
+The task backend receives the original error even if writing the failed outcome
+and logging the write failure both fail.
 
 Output is budgeted in bytes: at most ``DJDESK_INSPECTOR_COMMAND_OUTPUT_BYTES`` (default 1 MiB) is
 read from a command and at most ``DJDESK_INSPECTOR_TASK_LOG_BYTES`` (default 1 MiB) of log text is

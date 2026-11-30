@@ -462,8 +462,10 @@ Up to 32 directory generations (path, device/inode, mtime and ctime) are cached 
 backend process, so unchanged polls reuse the same window without enumerating history.
 A generation is cached only once its timestamps are more than three seconds old, because
 coarse filesystem clocks can leave them unchanged after a same-tick export; recent
-directories are rescanned on every poll. A scan that overlaps a directory change is
-retried (up to three attempts) before the inventory is reported as unavailable.
+directories are rescanned on every poll. The backend rechecks the directory
+generation after admitting the selected notebooks, including for cached windows.
+Directory changes during scanning or admission share a limit of three attempts.
+If changes persist, the inventory is incomplete and can include the last admitted rows.
 Only the selected files are reopened for current regular-file admission and modification
 times. Directory changes invalidate the window; editing file contents does not require
 a new scan. `data_lab.notebooks_incomplete` and the drawer notice indicate a limited or
@@ -474,6 +476,10 @@ Incomplete polls keep the open preview even if it is outside their window.
 A complete poll replaces the list. When the open notebook is absent, the drawer
 previews the first remaining notebook or clears the preview if the inventory is empty.
 A poll that started before a newer export or selection keeps that preview.
+Polls preserve keyboard focus on the same notebook across list updates and reorderings.
+If the focused row disappears, focus moves to the first remaining row or to the empty list.
+An empty template inventory clears the export choices. Export requires an available
+template. Receipts that omit the template inventory keep the current choices.
 Direct viewer URLs for existing files continue to work.
 Entries whose modification time is nonfinite or cannot be displayed as a UTC date
 in years 1–9999 are omitted and mark the inventory incomplete. Valid siblings remain
@@ -490,6 +496,8 @@ is unchanged. Changed schemas are staged and laid out before replacing the live 
 failed rebuilds keep the previous view and retry on the next status update, without
 affecting the connection state or the other dashboard panels. Callbacks
 from retired graphs cannot move or persist the current viewport.
+A replacement becomes visible before the previous graph is retired. Cleanup failures
+are logged and subsequent identical polls keep the replacement.
 The schema lifecycle guards run with `just electron-test`. For the real Cytoscape DOM
 fixture, run `npm ci --ignore-scripts` and `npm run test:schema` in `electron/`, with
 `CHROME_EXECUTABLE` pointing to an installed Chrome/Chromium if needed. It uses the

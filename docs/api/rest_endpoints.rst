@@ -68,16 +68,17 @@ enumeration order; it is not a global alphabetical page. Each backend caches up 
 directory generations by path, device/inode, mtime and ctime, but only once those
 timestamps are more than three seconds old (coarse filesystem clocks can miss a same-tick
 change); more recent directories are rescanned. Unchanged polls reuse the window,
-reopening at most 50 selected files for current admission and modification times. A scan
-overlapping a directory change is retried up to three times.
-``data_lab.notebooks_incomplete`` is true if either limit was reached or some entries
-could not be admitted. All exports remain on disk and direct viewer URLs still work.
+reopening at most 50 selected files per attempt for current admission and modification
+times. Directory changes during scanning or admission share a limit of three attempts.
+``data_lab.notebooks_incomplete`` is true if either limit was exceeded, some entries
+could not be admitted or the directory kept changing. All exports remain on disk and
+direct viewer URLs still work.
 Notebook modification times must be finite and representable as UTC dates in years
 1–9999. An entry outside this display domain is omitted and sets
 ``data_lab.notebooks_incomplete`` without interrupting status polling or hiding valid
 siblings. No replacement modification time is invented; a valid epoch time stays exact.
-If the workspace export directory is missing, status returns an empty inventory
-with ``data_lab.notebooks_incomplete`` set to false. Status and viewer requests
+If the workspace export directory is missing at the start of the scan, status returns an
+empty inventory with ``data_lab.notebooks_incomplete`` set to false. Status and viewer requests
 leave the export directories untouched.
 
 ``POST /api/workspaces/<slug>/data-lab/export/``

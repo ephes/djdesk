@@ -6,9 +6,8 @@ const vm = require('node:vm');
 
 const source = readFileSync(path.join(__dirname,
   '../../src/djdesk/inspector/static/inspector/app.js'), 'utf8');
-const InspectorUI = vm.runInNewContext(source + '\nInspectorUI;', {
-  document: { addEventListener() {} },
-});
+const document = { addEventListener() {} };
+const InspectorUI = vm.runInNewContext(source + '\nInspectorUI;', { document });
 
 function exportFixture() {
   const requests = [];
@@ -20,7 +19,10 @@ function exportFixture() {
       setTimeout(callback, delay) { const id = {}; timers.set(id, { callback, delay }); return id; },
       clearTimeout(id) { timers.delete(id); },
     },
-    FormData: class { get() { return 'schema-audit'; } },
+    FormData: class {
+      constructor(form) { this.form = form; }
+      get() { return this.form.querySelector?.('select[name="template"]')?.value ?? 'schema-audit'; }
+    },
     fetch: (url, options) => new Promise((resolve, reject) => requests.push({ resolve, reject, options })),
   });
   const ui = Object.create(Class.prototype);
@@ -190,6 +192,33 @@ test('export failures restore controls and permit deliberate retry without autom
   assert.equal(ui.activeNotebookSlug, 'schema-audit-9');
 });
 
+test('only an explicit empty template poll clears the selection and prevents export', async () => {
+  const { ui, controls, requests, submit, toasts } = exportFixture();
+  const select = controls[0];
+  Object.defineProperty(select, 'innerHTML', {
+    set(html) { this.value = html.match(/<option value="([^"]+)">/)?.[1] ?? ''; },
+  });
+  ui.dataLabForm.querySelector = () => select;
+  ui.updateDataLab = InspectorUI.prototype.updateDataLab;
+  ui.escape = String;
+  const templates = [{ slug: 'schema-audit', title: 'Schema audit' }];
+  ui.updateDataLab({ templates });
+  const pending = submit();
+  assert.equal(requests.length, 1, 'the nonempty inventory permits export');
+  ui.updateDataLab({});
+  assert.equal(select.value, 'schema-audit', 'an omitted inventory retains the selection');
+  ui.updateDataLab({ templates: [] });
+  assert.equal(select.value, '', 'an empty inventory clears the selection');
+  requests[0].resolve(jsonResponse({ data_lab: { selected_notebook: 'schema-audit-2' } }));
+  await pending;
+  assert.deepEqual(controls.map((control) => control.disabled), [false, false, true]);
+  await submit();
+  assert.equal(requests.length, 1, 'the next submit cannot export a retired template');
+  assert.equal(toasts.at(-1).message, 'Choose a notebook template first.');
+  ui.updateDataLab({ templates });
+  assert.equal(select.value, 'schema-audit', 'templates returning in a poll are selectable again');
+});
+
 test('reexport opens the newly selected notebook while retaining the old listing', () => {
   const opened = [];
   const ui = {
@@ -278,6 +307,49 @@ test('a complete poll replaces a removed preview or clears the iframe when empty
   assert.equal(ui.activeNotebookSlug, '');
   assert.equal(ui.dataLabFrame.src, 'about:blank');
   assert.equal(ui.dataLabViewer.hidden, true);
+});
+
+test('notebook inventory polls preserve surviving row focus without reopening the preview', () => {
+  const ui = Object.create(InspectorUI.prototype);
+  ui.escape = String;
+  ui.dataLabViewer = { removeAttribute() {}, setAttribute() {} };
+  ui.dataLabFrame = { src: 'about:blank' };
+  let rows = [];
+  ui.dataLabList = {
+    set innerHTML(html) {
+      document.activeElement = null;
+      rows = Array.from(html.matchAll(/data-notebook-slug="([^"]+)"/g), ([, notebookSlug]) => ({
+        dataset: { notebookSlug },
+        classList: { toggle() {} },
+        focus() { document.activeElement = this; },
+      }));
+    },
+    querySelectorAll: () => rows,
+    contains: (button) => rows.includes(button),
+    focus() { document.activeElement = this; },
+  };
+  const poll = (...slugs) => ui.updateDataLab({
+    notebooks: slugs.map((slug) => ({ slug, viewer_url: '/' + slug, title: slug })),
+  });
+  try {
+    poll('preview', 'focused');
+    const focused = rows[1];
+    focused.focus();
+    const previewEpoch = ui.notebookPreviewEpoch;
+    poll('preview', 'focused');
+    assert.equal(document.activeElement, focused, 'identical polls retain the original row');
+    poll('focused', 'preview');
+    assert.equal(document.activeElement, rows[0], 'reordering restores the same slug');
+    assert.equal(rows[0].dataset.notebookSlug, 'focused');
+    assert.equal(ui.notebookPreviewEpoch, previewEpoch);
+    assert.equal(ui.dataLabFrame.src, '/preview');
+    poll('preview');
+    assert.equal(document.activeElement, rows[0], 'removal focuses the first remaining row');
+    poll();
+    assert.equal(document.activeElement, ui.dataLabList, 'empty inventory focuses the list');
+  } finally {
+    delete document.activeElement;
+  }
 });
 
 test('a complete poll that started before an export keeps the exported preview', () => {

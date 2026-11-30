@@ -157,6 +157,44 @@ for (const failure of ['constructor', 'layout']) {
   });
 }
 
+test('failed retirement leaves the replacement visible and its schema poll settled', () => {
+  const { ui, graphs, state, canvas } = fixture();
+  ui.updateFromPayload({ schema: schema() });
+  const previous = ui.schemaGraphInstance;
+  const changed = schema();
+  changed.nodes.push({ name: 'Publisher' });
+  const failure = new Error('Synthetic destroy failure');
+  const warnings = [];
+  const originalWarn = console.warn;
+  let duringRetirement;
+  previous.destroy = () => {
+    const current = ui.schemaGraphInstance;
+    duringRetirement = {
+      current, visibility: current.options.container.style.visibility, signature: ui.schemaSignature,
+    };
+    throw failure;
+  };
+  console.warn = (...args) => warnings.push(args);
+  try {
+    ui.updateFromPayload({ schema: changed });
+    const current = ui.schemaGraphInstance;
+    assert.equal(duringRetirement.current, current);
+    assert.equal(duringRetirement.visibility, 'visible');
+    assert.equal(duringRetirement.signature, ui.schemaDataSignature(ui.buildSchemaElements(changed)));
+    assert.equal(current.options.container.style.visibility, 'visible');
+    assert.equal(canvas.children.includes(previous.options.container), false);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0][0], /cleanup failed/);
+    assert.equal(warnings[0][1], failure);
+    ui.updateFromPayload({ schema: copy(changed) });
+    assert.equal(ui.schemaGraphInstance, current);
+    assert.equal(graphs.length, 2);
+    assert.equal(state.layouts, 2);
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
 test('retired ready, tooltip and persistence callbacks cannot affect a new generation', () => {
   const { ui, storage, state, timers } = fixture();
   storage.set('djdesk.schema.synthetic', JSON.stringify({ zoom: 2, pan: { x: 9, y: 12 } }));

@@ -805,14 +805,13 @@ class InspectorUI {
     if (!this.schemaCanvas) return;
     this.ensureSchemaTooltip();
     const hasNodes = schema && Array.isArray(schema.nodes) && schema.nodes.length > 0;
+    const previous = this.schemaGraphInstance;
     if (!hasNodes) {
       this.schemaCanvas.classList.add('is-empty');
       this.schemaCanvas.innerHTML = this.renderSchemaSkeleton();
-      if (this.schemaGraphInstance) {
-        this.schemaGraphInstance.destroy();
-        this.schemaGraphInstance = null;
-      }
+      this.schemaGraphInstance = null;
       this.schemaSignature = null;
+      this.retireSchemaGraph(previous);
       return;
     }
     if (!window.cytoscape) {
@@ -824,7 +823,6 @@ class InspectorUI {
     const elements = this.buildSchemaElements(schema);
     const signature = this.schemaDataSignature(elements);
     if (this.schemaGraphInstance && signature === this.schemaSignature) return;
-    const previous = this.schemaGraphInstance;
     const viewport = previous ? { zoom: previous.zoom(), pan: { ...previous.pan() } } : null;
     const container = document.createElement('div');
     Object.assign(container.style, { position: 'absolute', inset: '0', visibility: 'hidden' });
@@ -877,18 +875,26 @@ class InspectorUI {
       this.restoreSchemaState(graph, viewport);
     } catch (error) {
       this.schemaGraphInstance = previous;
-      graph?.destroy();
+      this.retireSchemaGraph(graph);
       container.remove();
       throw error;
     }
-    previous?.destroy();
-    Array.from(this.schemaCanvas.children).forEach((child) => {
-      if (child !== container && child !== this.schemaTooltip) child.remove();
-    });
     this.schemaCanvas.classList.remove('is-empty');
     this.schemaTooltip.classList.remove('is-visible');
     container.style.visibility = 'visible';
     this.schemaSignature = signature;
+    this.retireSchemaGraph(previous);
+    Array.from(this.schemaCanvas.children).forEach((child) => {
+      if (child !== container && child !== this.schemaTooltip) child.remove();
+    });
+  }
+
+  retireSchemaGraph(graph) {
+    try {
+      graph?.destroy();
+    } catch (error) {
+      console.warn('Schema graph cleanup failed.', error);
+    }
   }
 
   schemaDataSignature(value) {
@@ -920,7 +926,7 @@ class InspectorUI {
 
   updateDataLab(data, { previewEpoch } = {}) {
     if (!data) return;
-    if (data.templates) this.updateTemplateOptions(data.templates);
+    if (Array.isArray(data.templates)) this.updateTemplateOptions(data.templates);
     if (this.dataLabIncomplete && 'notebooks_incomplete' in data) {
       this.dataLabIncomplete.hidden = !data.notebooks_incomplete;
     }
@@ -931,6 +937,7 @@ class InspectorUI {
     }
     // A committed export receipt can omit the optional inventory. Polling refreshes it.
     if (!('notebooks' in data)) return;
+    const previousNotebooks = [...(this.dataLabNotebooks?.values() ?? [])];
     // Only complete inventories can confirm the removal of a previously seen file.
     const observed = new Map((data.notebooks || []).map((notebook) => [notebook.slug, notebook]));
     if (data.notebooks_incomplete) {
@@ -951,7 +958,13 @@ class InspectorUI {
       this.dataLabNotebooks = observed;
     }
     const notebooks = [...this.dataLabNotebooks.values()];
-    this.renderDataLabList(notebooks);
+    if (notebooks.length !== previousNotebooks.length || notebooks.some((notebook, index) => {
+      const previous = previousNotebooks[index];
+      return notebook.slug !== previous.slug || notebook.viewer_url !== previous.viewer_url
+        || notebook.title !== previous.title || (notebook.file || '') !== (previous.file || '');
+    })) {
+      this.renderDataLabList(notebooks);
+    }
     const previewChanged = previewEpoch !== undefined
       && previewEpoch !== (this.notebookPreviewEpoch || 0);
     if (this.activeNotebookSlug && (selectedUrl || data.notebooks_incomplete || previewChanged
@@ -1075,7 +1088,7 @@ class InspectorUI {
   }
 
   updateTemplateOptions(templates) {
-    if (!this.dataLabForm || !templates.length) return;
+    if (!this.dataLabForm) return;
     const select = this.dataLabForm.querySelector('select[name="template"]');
     if (!select) return;
     const current = select.value;
@@ -1089,9 +1102,12 @@ class InspectorUI {
 
   renderDataLabList(notebooks) {
     if (!this.dataLabList) return;
+    const focused = document.activeElement;
+    const focusedSlug = focused?.dataset?.notebookSlug;
+    const restoreFocus = focusedSlug && this.dataLabList.contains(focused);
     if (!notebooks.length) {
       this.dataLabList.innerHTML = '<p class="empty-note">No exported notebooks yet.</p>';
-      this.highlightNotebook();
+      if (restoreFocus) this.dataLabList.focus();
       return;
     }
     this.dataLabList.innerHTML = notebooks
@@ -1109,6 +1125,10 @@ class InspectorUI {
       `
       )
       .join('');
+    if (restoreFocus) {
+      const rows = [...this.dataLabList.querySelectorAll('[data-notebook-slug]')];
+      (rows.find((row) => row.dataset.notebookSlug === focusedSlug) || rows[0]).focus();
+    }
   }
 
   openNotebook(url, slug) {

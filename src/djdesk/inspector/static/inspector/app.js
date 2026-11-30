@@ -920,7 +920,7 @@ class InspectorUI {
 
   updateDataLab(data, { previewEpoch } = {}) {
     if (!data) return;
-    if (data.templates) this.updateTemplateOptions(data.templates);
+    if (Array.isArray(data.templates)) this.updateTemplateOptions(data.templates);
     if (this.dataLabIncomplete && 'notebooks_incomplete' in data) {
       this.dataLabIncomplete.hidden = !data.notebooks_incomplete;
     }
@@ -931,6 +931,7 @@ class InspectorUI {
     }
     // A committed export receipt can omit the optional inventory. Polling refreshes it.
     if (!('notebooks' in data)) return;
+    const previousNotebooks = [...(this.dataLabNotebooks?.values() ?? [])];
     // Only complete inventories can confirm the removal of a previously seen file.
     const observed = new Map((data.notebooks || []).map((notebook) => [notebook.slug, notebook]));
     if (data.notebooks_incomplete) {
@@ -951,7 +952,13 @@ class InspectorUI {
       this.dataLabNotebooks = observed;
     }
     const notebooks = [...this.dataLabNotebooks.values()];
-    this.renderDataLabList(notebooks);
+    if (notebooks.length !== previousNotebooks.length || notebooks.some((notebook, index) => {
+      const previous = previousNotebooks[index];
+      return notebook.slug !== previous.slug || notebook.viewer_url !== previous.viewer_url
+        || notebook.title !== previous.title || (notebook.file || '') !== (previous.file || '');
+    })) {
+      this.renderDataLabList(notebooks);
+    }
     const previewChanged = previewEpoch !== undefined
       && previewEpoch !== (this.notebookPreviewEpoch || 0);
     if (this.activeNotebookSlug && (selectedUrl || data.notebooks_incomplete || previewChanged
@@ -1075,7 +1082,7 @@ class InspectorUI {
   }
 
   updateTemplateOptions(templates) {
-    if (!this.dataLabForm || !templates.length) return;
+    if (!this.dataLabForm) return;
     const select = this.dataLabForm.querySelector('select[name="template"]');
     if (!select) return;
     const current = select.value;
@@ -1089,9 +1096,12 @@ class InspectorUI {
 
   renderDataLabList(notebooks) {
     if (!this.dataLabList) return;
+    const focused = document.activeElement;
+    const focusedSlug = focused?.dataset?.notebookSlug;
+    const restoreFocus = focusedSlug && this.dataLabList.contains(focused);
     if (!notebooks.length) {
       this.dataLabList.innerHTML = '<p class="empty-note">No exported notebooks yet.</p>';
-      this.highlightNotebook();
+      if (restoreFocus) this.dataLabList.focus();
       return;
     }
     this.dataLabList.innerHTML = notebooks
@@ -1109,6 +1119,10 @@ class InspectorUI {
       `
       )
       .join('');
+    if (restoreFocus) {
+      const rows = [...this.dataLabList.querySelectorAll('[data-notebook-slug]')];
+      (rows.find((row) => row.dataset.notebookSlug === focusedSlug) || rows[0]).focus();
+    }
   }
 
   openNotebook(url, slug) {

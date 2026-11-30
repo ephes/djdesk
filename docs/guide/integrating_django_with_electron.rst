@@ -273,6 +273,9 @@ previously listed rows. The open preview stays visible during incomplete polls.
 A complete poll replaces the list and, if the open notebook is absent, previews the
 first remaining notebook or clears the preview when the inventory is empty. A poll that
 started before a newer export or selection keeps that preview.
+Keyboard focus follows the same notebook across polls. If its row disappears, focus
+moves to the first remaining row or the empty list. When a poll returns an empty
+template inventory, the drawer clears the export choices until templates return.
 The notebook must contain a ``cells`` list. An empty list is valid.
 Supported cell types are ``markdown``, ``code`` and ``raw``. Raw cells display escaped,
 preformatted source with a **Raw** label. A missing or unsupported cell type returns

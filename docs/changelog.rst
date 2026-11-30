@@ -7,6 +7,9 @@ Unreleased
 Fixed
 ~~~~~
 
+- Preserve Data Lab keyboard focus across notebook polls. When the focused row
+  disappears, focus moves to the first remaining notebook or the empty list.
+- Clear Data Lab export choices when a poll reports an empty template inventory.
 - Replace the Data Lab preview when a complete poll confirms the open notebook
   is gone. Clear the preview if the inventory is empty. Polls that started before
   a newer export or selection keep that preview.

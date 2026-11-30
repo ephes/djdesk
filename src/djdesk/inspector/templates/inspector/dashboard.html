@@ -297,11 +297,11 @@ class SchemaWatcher:
                     <p class="empty-note" data-data-lab-incomplete {% if not data_lab_payload.notebooks_incomplete %}hidden{% endif %}>
                         Showing a limited notebook inventory. More files may exist in the export directory; direct notebook URLs remain available.
                     </p>
-                    <div class="data-lab-list" data-data-lab-list data-notebook-limit="{{ data_lab_notebook_limit }}">
+                    <div class="data-lab-list" data-data-lab-list data-notebook-limit="{{ data_lab_notebook_limit }}" tabindex="-1">
                         {% for notebook in data_lab_payload.notebooks %}
                         <button
                             type="button"
-                            class="data-lab-list-item"
+                            class="data-lab-list-item{% if forloop.first %} is-active{% endif %}"
                             data-notebook-url="{{ notebook.viewer_url }}"
                             data-notebook-slug="{{ notebook.slug }}"
                         >

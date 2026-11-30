@@ -168,9 +168,10 @@ def _recover_destination(dest: Path, receipt: Path) -> None:
 
 def _prepare_destination(source: Path, dest: Path) -> None:
     dest = dest.resolve()
+    # Leave this lock file in place: unlinking it can split waiting writers.
     lock_path = dest.parent / f".{dest.name}.lock"
     receipt = dest.parent / f".{dest.name}.recovery.json"
-    if os.path.lexists(receipt):
+    if dest.parent.is_dir():
         with FileLock(lock_path, timeout=10):
             _recover_destination(dest, receipt)
     source = source.resolve(strict=True)
@@ -196,7 +197,6 @@ def _prepare_destination(source: Path, dest: Path) -> None:
             "source": str(source),
         }
         (staging / "bundle.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        # Leave this lock file in place: unlinking it can split waiting writers.
         with FileLock(lock_path, timeout=10):
             _recover_destination(dest, receipt)
             old = _directory_identity(dest)

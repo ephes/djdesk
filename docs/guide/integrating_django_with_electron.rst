@@ -171,10 +171,11 @@ after receipt publication retains the workspace for inspection. A visible
 replacement can have uncertain durability. Replacement and recovery require
 directory fsync support.
 
-If a publisher is interrupted, the next invocation uses the sibling recovery receipt
-to restore a verified backup or keep the completed replacement before checking the
-new input. Retained paths are reported. Stop publishers before inspecting ambiguous
-copies or an invalid receipt.
+When the destination parent exists, the next invocation takes the writer lock
+before checking for a recovery receipt or validating the new input. If a publisher
+was interrupted, recovery restores a verified backup or keeps the completed
+replacement even if the new input is missing. Retained paths are reported. Stop
+publishers before inspecting ambiguous copies or an invalid receipt.
 
 ``DashboardView`` checks the same required members as the publisher before choosing
 ``/docs/offline/`` for the drawer. The drawer uses ``INSPECTOR_DOCS_BASE_URL`` if a

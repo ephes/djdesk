@@ -142,9 +142,10 @@ If a sync fails after the receipt is published, the workspace is retained.
 If the replacement is already visible, the error reports uncertain durability.
 Inspect the reported paths before retrying. Replacing an existing bundle and
 settling its recovery require filesystem support for directory fsync.
-The next invocation reconciles a published receipt
-under the same lock before checking the build input. If the public name is absent,
-it restores the recorded, complete backup.
+When the destination parent exists, the next invocation takes the writer lock
+and checks for a recovery receipt before validating the build input. A missing
+or invalid source can therefore leave an empty lock file behind. If the public
+name is absent, recovery restores the recorded, complete backup.
 If the replacement is already installed, it keeps that generation. Recovered staging
 and backup copies are retained at the reported path. An invalid receipt, incomplete
 backup or unexpected directory identity stops publication for manual inspection.

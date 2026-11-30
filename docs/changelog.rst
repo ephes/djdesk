@@ -9,6 +9,8 @@ Fixed
 
 - Sync the offline docs recovery receipt before moving the live bundle and
   persist the swap or restoration before retiring recovery data.
+- Check for interrupted offline docs publication under the writer lock before
+  validating a new build, so a missing source still allows recovery.
 - Preserve Data Lab keyboard focus across notebook polls. When the focused row
   disappears, focus moves to the first remaining notebook or the empty list.
 - Clear Data Lab export choices when a poll reports an empty template inventory.

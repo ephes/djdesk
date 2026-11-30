@@ -52,6 +52,28 @@ def _publish_worker(source, dest, messages, release):
         messages.put(("error", repr(error)))
 
 
+def _interrupt_before_promotion(source, dest, ready, release):
+    write_text, replace = Path.write_text, os.replace
+
+    def pause_before_receipt(path, *args, **kwargs):
+        if path.name == "recovery.json":
+            ready.set()
+            if not release.wait(15):
+                raise TimeoutError("receipt barrier timed out")
+        return write_text(path, *args, **kwargs)
+
+    def interrupt_after_retirement(source, target):
+        replace(source, target)
+        if target.name == "backup":
+            os._exit(23)
+
+    with (
+        mock.patch.object(Path, "write_text", autospec=True, side_effect=pause_before_receipt),
+        mock.patch.object(bundle_docs.os, "replace", side_effect=interrupt_after_retirement),
+    ):
+        bundle_docs._prepare_destination(source, dest)
+
+
 class BundleDocsTests(TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -129,6 +151,52 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
         self.assert_old()
         self.assertEqual(len(list(self.root.glob(".bundle-publish-*"))), 1)
         self.assertFalse((self.root / ".bundle.recovery.json").exists())
+
+    def test_missing_source_waits_for_in_flight_publisher_before_recovery(self):
+        ctx = multiprocessing.get_context("spawn")
+        ready, release = ctx.Event(), ctx.Event()
+        worker = ctx.Process(
+            target=_interrupt_before_promotion, args=(self.source, self.dest, ready, release)
+        )
+        missing = self.root / "missing"
+        receipt = self.root / ".bundle.recovery.json"
+        resolve = Path.resolve
+
+        def finish_interruption():
+            release.set()
+            worker.join(timeout=15)
+            self.assertEqual(worker.exitcode, 23)
+            self.assertTrue(receipt.is_file())
+            self.assertFalse(self.dest.exists())
+
+        def lock_after_interruption(path, **kwargs):
+            with self.assertRaises(Timeout), FileLock(path, timeout=0):
+                self.fail("publisher must still hold its lock before writing the receipt")
+            finish_interruption()
+            return FileLock(path, **kwargs)
+
+        def resolve_source(path, **kwargs):
+            if path == missing and kwargs.get("strict") and not release.is_set():
+                finish_interruption()
+            return resolve(path, **kwargs)
+
+        worker.start()
+        try:
+            self.assertTrue(ready.wait(15))
+            self.assertFalse(receipt.exists())
+            with (
+                mock.patch.object(bundle_docs, "FileLock", side_effect=lock_after_interruption),
+                mock.patch.object(Path, "resolve", autospec=True, side_effect=resolve_source),
+                self.assertRaises(FileNotFoundError),
+            ):
+                bundle_docs._prepare_destination(missing, self.dest)
+            self.assert_old()
+            self.assertFalse(receipt.exists())
+        finally:
+            release.set()
+            if worker.is_alive():
+                worker.terminate()
+            worker.join(timeout=5)
 
     def test_retry_refuses_oversized_receipt(self):
         self._interrupt_publication("backup")
@@ -473,17 +541,17 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
         self.assert_no_staging()
 
     def _assert_refused(self, source, dest, error=ValueError):
+        destination = dest.resolve()
+        lock = destination.with_name(f".{destination.name}.lock").relative_to(self.root.resolve())
         before = {
-            p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()
+            p.relative_to(self.root): p.read_bytes() if os.path.isfile(p) else None
+            for p in self.root.rglob("*")
         }
         with (
             mock.patch.object(bundle_docs.shutil, "copytree") as copy,
             mock.patch.object(bundle_docs.os, "replace") as replace,
             mock.patch.object(bundle_docs.shutil, "rmtree") as cleanup,
             mock.patch.object(bundle_docs.tempfile, "mkdtemp") as staging,
-            mock.patch.object(
-                Path, "mkdir", side_effect=AssertionError("mkdir attempted before refusal")
-            ) as mkdir,
         ):
             with self.assertRaises(error):
                 bundle_docs._prepare_destination(source, dest)
@@ -491,13 +559,15 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
             replace.assert_not_called()
             cleanup.assert_not_called()
             staging.assert_not_called()
-            mkdir.assert_not_called()
         after = {
-            p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()
+            p.relative_to(self.root): p.read_bytes() if os.path.isfile(p) else None
+            for p in self.root.rglob("*")
         }
+        if lock not in before and lock in after:
+            self.assertEqual(after.pop(lock), b"")
         self.assertEqual(after, before)
 
-    def test_overlapping_trees_refused_before_mutation(self):
+    def test_overlapping_trees_refused_before_staging(self):
         nested_source = self.dest / "source"
         nested_source.mkdir()
         (nested_source / "sentinel").write_text("keep", encoding="utf-8")
@@ -513,6 +583,7 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
     def test_case_alias_identity_refused_on_any_filesystem(self):
         source = self.root / "logical" / "html"
         alias = self.root / "logical" / "HTML"
+        source.mkdir(parents=True)
         (self.source / "child").mkdir()
         stat = Path.stat
         exists = Path.exists

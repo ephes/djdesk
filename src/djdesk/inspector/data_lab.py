@@ -437,41 +437,58 @@ def _scan_export_names(
     return tuple(names[:EXPORT_RESULT_LIMIT]), incomplete
 
 
-def _export_names(directory: Path) -> tuple[tuple[str, ...], bool]:
+def _export_names(
+    directory: Path, generation: tuple[int, int, int, int]
+) -> tuple[tuple[str, ...], bool]:
     """Return the bounded filename window, cached per settled directory generation."""
-    for _attempt in range(EXPORT_SCAN_ATTEMPTS):
-        generation = _directory_generation(directory)
-        key = (str(directory), generation)
+    key = (str(directory), generation)
+    with _export_name_cache_lock:
+        cached = _export_name_cache.get(key)
+        if cached is not None:
+            _export_name_cache.move_to_end(key)
+            return cached
+    result = _scan_export_names(directory, generation)
+    settled = time.time_ns() - max(generation[2], generation[3]) > EXPORT_RACY_WINDOW_NS
+    if settled:
         with _export_name_cache_lock:
-            cached = _export_name_cache.get(key)
-            if cached is not None:
-                _export_name_cache.move_to_end(key)
-                return cached
-        try:
-            result = _scan_export_names(directory, generation)
-        except _GenerationChanged:
-            # A concurrent export or cleanup; rescan rather than report an empty window.
-            continue
-        settled = time.time_ns() - max(generation[2], generation[3]) > EXPORT_RACY_WINDOW_NS
-        if settled:
-            with _export_name_cache_lock:
-                _export_name_cache[key] = result
-                _export_name_cache.move_to_end(key)
-                while len(_export_name_cache) > EXPORT_CACHE_SIZE:
-                    _export_name_cache.popitem(last=False)
-        return result
-    raise ValueError("Notebook directory kept changing during inventory.")
+            _export_name_cache[key] = result
+            _export_name_cache.move_to_end(key)
+            while len(_export_name_cache) > EXPORT_CACHE_SIZE:
+                _export_name_cache.popitem(last=False)
+    return result
 
 
 def workspace_export_inventory(workspace: Workspace) -> tuple[list[dict[str, Any]], bool]:
     """Return a bounded, generation-cached filename window and completeness flag."""
     try:
         workspace_dir = workspace_data_lab_dir(workspace)
-        names, incomplete = _export_names(workspace_dir)
     except FileNotFoundError:
         return [], False
     except (OSError, ValueError):
         return [], True
+    exports: list[dict[str, Any]] = []
+    for attempt in range(EXPORT_SCAN_ATTEMPTS):
+        try:
+            generation = _directory_generation(workspace_dir)
+        except FileNotFoundError:
+            return exports, attempt > 0
+        except (OSError, ValueError):
+            return exports, True
+        try:
+            names, incomplete = _export_names(workspace_dir, generation)
+            exports, incomplete = _admit_export_names(workspace, workspace_dir, names, incomplete)
+            if _directory_generation(workspace_dir) == generation:
+                return exports, incomplete
+        except (_GenerationChanged, FileNotFoundError):
+            continue
+        except (OSError, ValueError):
+            return exports, True
+    return exports, True
+
+
+def _admit_export_names(
+    workspace: Workspace, workspace_dir: Path, names: tuple[str, ...], incomplete: bool
+) -> tuple[list[dict[str, Any]], bool]:
     exports: list[dict[str, Any]] = []
     for name in names:
         path = workspace_dir / name

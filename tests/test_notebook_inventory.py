@@ -230,6 +230,45 @@ class NotebookInventoryTests(TestCase):
         self.assertEqual([entry["slug"] for entry in payload["notebooks"]], ["schema-audit"])
         self.assertFalse(payload["notebooks_incomplete"])
 
+    def test_cached_window_is_retried_if_a_notebook_arrives_during_member_admission(self):
+        original = self.directory / "original.ipynb"
+        original.touch()
+        newcomer = self.directory / "new.ipynb"
+        real_open = data_lab._open_notebook
+
+        def racing_open(workspace, filename):
+            if filename == original.name and not newcomer.exists():
+                newcomer.touch()
+            return real_open(workspace, filename)
+
+        with self.settled():
+            self.assertFalse(workspace_data_lab_payload(self.workspace)["notebooks_incomplete"])
+            with mock.patch.object(data_lab, "_open_notebook", side_effect=racing_open):
+                payload = workspace_data_lab_payload(self.workspace)
+
+        self.assertEqual([entry["slug"] for entry in payload["notebooks"]], ["new", "original"])
+        self.assertFalse(payload["notebooks_incomplete"])
+
+    def test_continued_member_admission_races_exhaust_the_same_retry_limit(self):
+        original = self.directory / "original.ipynb"
+        original.touch()
+        real_open = data_lab._open_notebook
+        changes = 0
+
+        def racing_open(workspace, filename):
+            nonlocal changes
+            if filename == original.name:
+                changes += 1
+                (self.directory / f"new-{changes}.ipynb").touch()
+            return real_open(workspace, filename)
+
+        with mock.patch.object(data_lab, "_open_notebook", side_effect=racing_open):
+            payload = workspace_data_lab_payload(self.workspace)
+
+        self.assertTrue(payload["notebooks_incomplete"])
+        self.assertEqual(changes, data_lab.EXPORT_SCAN_ATTEMPTS)
+        self.assertIn("original", [entry["slug"] for entry in payload["notebooks"]])
+
     def test_persistently_changing_directory_reports_unavailable_inventory(self):
         with mock.patch.object(
             data_lab,

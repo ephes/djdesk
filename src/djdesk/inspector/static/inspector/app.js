@@ -805,14 +805,13 @@ class InspectorUI {
     if (!this.schemaCanvas) return;
     this.ensureSchemaTooltip();
     const hasNodes = schema && Array.isArray(schema.nodes) && schema.nodes.length > 0;
+    const previous = this.schemaGraphInstance;
     if (!hasNodes) {
       this.schemaCanvas.classList.add('is-empty');
       this.schemaCanvas.innerHTML = this.renderSchemaSkeleton();
-      if (this.schemaGraphInstance) {
-        this.schemaGraphInstance.destroy();
-        this.schemaGraphInstance = null;
-      }
+      this.schemaGraphInstance = null;
       this.schemaSignature = null;
+      this.retireSchemaGraph(previous);
       return;
     }
     if (!window.cytoscape) {
@@ -824,7 +823,6 @@ class InspectorUI {
     const elements = this.buildSchemaElements(schema);
     const signature = this.schemaDataSignature(elements);
     if (this.schemaGraphInstance && signature === this.schemaSignature) return;
-    const previous = this.schemaGraphInstance;
     const viewport = previous ? { zoom: previous.zoom(), pan: { ...previous.pan() } } : null;
     const container = document.createElement('div');
     Object.assign(container.style, { position: 'absolute', inset: '0', visibility: 'hidden' });
@@ -877,18 +875,26 @@ class InspectorUI {
       this.restoreSchemaState(graph, viewport);
     } catch (error) {
       this.schemaGraphInstance = previous;
-      graph?.destroy();
+      this.retireSchemaGraph(graph);
       container.remove();
       throw error;
     }
-    previous?.destroy();
-    Array.from(this.schemaCanvas.children).forEach((child) => {
-      if (child !== container && child !== this.schemaTooltip) child.remove();
-    });
     this.schemaCanvas.classList.remove('is-empty');
     this.schemaTooltip.classList.remove('is-visible');
     container.style.visibility = 'visible';
     this.schemaSignature = signature;
+    this.retireSchemaGraph(previous);
+    Array.from(this.schemaCanvas.children).forEach((child) => {
+      if (child !== container && child !== this.schemaTooltip) child.remove();
+    });
+  }
+
+  retireSchemaGraph(graph) {
+    try {
+      graph?.destroy();
+    } catch (error) {
+      console.warn('Schema graph cleanup failed.', error);
+    }
   }
 
   schemaDataSignature(value) {

@@ -462,8 +462,10 @@ Up to 32 directory generations (path, device/inode, mtime and ctime) are cached 
 backend process, so unchanged polls reuse the same window without enumerating history.
 A generation is cached only once its timestamps are more than three seconds old, because
 coarse filesystem clocks can leave them unchanged after a same-tick export; recent
-directories are rescanned on every poll. A scan that overlaps a directory change is
-retried (up to three attempts) before the inventory is reported as unavailable.
+directories are rescanned on every poll. The backend rechecks the directory
+generation after admitting the selected notebooks, including for cached windows.
+Directory changes during scanning or admission share a limit of three attempts.
+If changes persist, the inventory is incomplete and can include the last admitted rows.
 Only the selected files are reopened for current regular-file admission and modification
 times. Directory changes invalidate the window; editing file contents does not require
 a new scan. `data_lab.notebooks_incomplete` and the drawer notice indicate a limited or
@@ -494,6 +496,8 @@ is unchanged. Changed schemas are staged and laid out before replacing the live 
 failed rebuilds keep the previous view and retry on the next status update, without
 affecting the connection state or the other dashboard panels. Callbacks
 from retired graphs cannot move or persist the current viewport.
+A replacement becomes visible before the previous graph is retired. Cleanup failures
+are logged and subsequent identical polls keep the replacement.
 The schema lifecycle guards run with `just electron-test`. For the real Cytoscape DOM
 fixture, run `npm ci --ignore-scripts` and `npm run test:schema` in `electron/`, with
 `CHROME_EXECUTABLE` pointing to an installed Chrome/Chromium if needed. It uses the

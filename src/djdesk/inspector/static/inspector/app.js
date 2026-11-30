@@ -100,7 +100,7 @@ class InspectorUI {
     this.dataLabViewer = root?.querySelector('[data-data-lab-viewer]');
     this.dataLabFrame = root?.querySelector('[data-data-lab-frame]');
     this.dataLabEmpty = root?.querySelector('[data-data-lab-empty]');
-    this.activeNotebookSlug = '';
+    this.activeNotebookSlug = this.dataLabNotebooks.keys().next().value || '';
     this.dataLabExportPending = false;
     this.notebookSelectionGeneration = 0;
     this.dataLabIncomplete = root?.querySelector('[data-data-lab-incomplete]');
@@ -921,8 +921,9 @@ class InspectorUI {
       this.dataLabIncomplete.hidden = !data.notebooks_incomplete;
     }
     const selected = data.notebooks?.find((nb) => nb.slug === data.selected_notebook);
-    if (data.selected_notebook && (data.selected_notebook_url || selected?.viewer_url)) {
-      this.openNotebook(data.selected_notebook_url || selected.viewer_url, data.selected_notebook);
+    const selectedUrl = data.selected_notebook && (data.selected_notebook_url || selected?.viewer_url);
+    if (selectedUrl) {
+      this.openNotebook(selectedUrl, data.selected_notebook);
     }
     // A committed export receipt can omit the optional inventory. Polling refreshes it.
     if (!('notebooks' in data)) return;
@@ -933,11 +934,14 @@ class InspectorUI {
     }
     const notebooks = [...this.dataLabNotebooks.values()];
     this.renderDataLabList(notebooks);
-    if (this.activeNotebookSlug) return;
+    if (this.activeNotebookSlug && (selectedUrl || data.notebooks_incomplete
+      || this.dataLabNotebooks.has(this.activeNotebookSlug))) return;
     if (notebooks.length) {
       const first = notebooks[0];
       this.openNotebook(first.viewer_url, first.slug);
     } else {
+      if (this.activeNotebookSlug && this.dataLabFrame) this.dataLabFrame.src = 'about:blank';
+      this.activeNotebookSlug = '';
       this.dataLabViewer?.setAttribute('hidden', 'hidden');
     }
   }

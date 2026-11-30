@@ -208,7 +208,7 @@ test('reexport opens the newly selected notebook while retaining the old listing
   assert.equal(ui.activeNotebookSlug, 'schema-audit-3');
 });
 
-test('an exported notebook outside the window opens directly and older polls retain it', () => {
+test('an exported notebook outside the window opens directly and partial polls retain it', () => {
   const ui = Object.create(InspectorUI.prototype);
   ui.dataLabNotebooks = new Map();
   ui.activeNotebookSlug = 'log-study';
@@ -220,8 +220,8 @@ test('an exported notebook outside the window opens directly and older polls ret
     selected_notebook_url: '/new-9', notebooks: [], notebooks_incomplete: true });
   assert.equal(ui.activeNotebookSlug, 'schema-audit-9');
   assert.equal(ui.url, '/new-9');
-  ui.updateDataLab({ notebooks: [{ slug: 'old', viewer_url: '/old' }] });
-  ui.updateDataLab({ notebooks: [] });
+  ui.updateDataLab({ notebooks: [{ slug: 'old', viewer_url: '/old' }], notebooks_incomplete: true });
+  ui.updateDataLab({ notebooks: [], notebooks_incomplete: true });
   assert.equal(ui.activeNotebookSlug, 'schema-audit-9');
 });
 
@@ -249,9 +249,35 @@ test('incomplete inventory polls keep known notebooks until a complete inventory
   ui.updateDataLab({ notebooks: [added, updated], notebooks_incomplete: false });
   assert.deepEqual(ui.visible, [added, updated]);
   assert.equal(ui.dataLabIncomplete.hidden, true);
+  assert.equal(ui.activeNotebookSlug, 'known', 'complete inventory still includes the open notebook');
+});
+
+test('a complete poll replaces a removed preview or clears the iframe when empty', () => {
+  const ui = Object.create(InspectorUI.prototype);
+  ui.dataLabViewer = {
+    hidden: true,
+    setAttribute() { this.hidden = true; },
+    removeAttribute() { this.hidden = false; },
+  };
+  ui.dataLabFrame = { src: 'about:blank' };
+  const selected = { slug: 'selected', viewer_url: '/selected' };
+  const remaining = { slug: 'remaining', viewer_url: '/remaining' };
+  ui.updateDataLab({ notebooks: [remaining, selected], notebooks_incomplete: false });
+  ui.openNotebook(selected.viewer_url, selected.slug);
+
+  ui.updateDataLab({ notebooks: [remaining], notebooks_incomplete: true });
+  assert.equal(ui.activeNotebookSlug, 'selected');
+  assert.equal(ui.dataLabFrame.src, '/selected');
+
+  ui.updateDataLab({ notebooks: [remaining], notebooks_incomplete: false });
+  assert.equal(ui.activeNotebookSlug, 'remaining');
+  assert.equal(ui.dataLabFrame.src, '/remaining');
+  assert.equal(ui.dataLabViewer.hidden, false);
+
   ui.updateDataLab({ notebooks: [], notebooks_incomplete: false });
-  assert.deepEqual(ui.visible, []);
-  assert.equal(ui.activeNotebookSlug, 'known', 'inventory updates keep the open viewer');
+  assert.equal(ui.activeNotebookSlug, '');
+  assert.equal(ui.dataLabFrame.src, 'about:blank');
+  assert.equal(ui.dataLabViewer.hidden, true);
 });
 
 test('a minimal committed receipt opens its file and retains optional inventory state', () => {

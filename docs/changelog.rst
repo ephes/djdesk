@@ -7,6 +7,8 @@ Unreleased
 Fixed
 ~~~~~
 
+- Replace the Data Lab preview when a complete poll confirms the open notebook
+  is gone. Clear the preview if the inventory is empty.
 - Confirm Inspector task submissions with a compact task ID receipt before
   polling for workspace status, even when the full status exceeds the renderer's
   response limit.

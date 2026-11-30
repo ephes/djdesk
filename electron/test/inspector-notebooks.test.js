@@ -280,6 +280,31 @@ test('a complete poll replaces a removed preview or clears the iframe when empty
   assert.equal(ui.dataLabViewer.hidden, true);
 });
 
+test('a complete poll that started before an export keeps the exported preview', () => {
+  const ui = Object.create(InspectorUI.prototype);
+  ui.dataLabViewer = {
+    hidden: true,
+    setAttribute() { this.hidden = true; },
+    removeAttribute() { this.hidden = false; },
+  };
+  ui.dataLabFrame = { src: 'about:blank' };
+  const old = { slug: 'old', viewer_url: '/old' };
+  const fresh = { slug: 'fresh', viewer_url: '/fresh' };
+  ui.updateDataLab({ notebooks: [old], notebooks_incomplete: false });
+  const pollEpoch = ui.notebookPreviewEpoch;
+  ui.updateDataLab({ selected_notebook: 'fresh', selected_notebook_url: '/fresh',
+    notebooks: [old, fresh], notebooks_incomplete: false });
+
+  ui.updateDataLab({ notebooks: [old], notebooks_incomplete: false }, { previewEpoch: pollEpoch });
+  assert.equal(ui.activeNotebookSlug, 'fresh');
+  assert.equal(ui.dataLabFrame.src, '/fresh');
+
+  ui.updateDataLab({ notebooks: [old], notebooks_incomplete: false },
+    { previewEpoch: ui.notebookPreviewEpoch });
+  assert.equal(ui.activeNotebookSlug, 'old', 'a poll started after the export confirms removal');
+  assert.equal(ui.dataLabFrame.src, '/old');
+});
+
 test('disjoint partial polls cap rendered notebooks and prioritize the active row and current results', () => {
   const ui = Object.create(InspectorUI.prototype);
   ui.dataLabNotebookLimit = 3;

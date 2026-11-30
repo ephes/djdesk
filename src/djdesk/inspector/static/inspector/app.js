@@ -104,6 +104,7 @@ class InspectorUI {
     this.activeNotebookSlug = this.dataLabNotebooks.keys().next().value || '';
     this.dataLabExportPending = false;
     this.notebookSelectionGeneration = 0;
+    this.notebookPreviewEpoch = 0;
     this.dataLabIncomplete = root?.querySelector('[data-data-lab-incomplete]');
     this.nativeBridge = window.djdeskNative || null;
   }
@@ -514,6 +515,8 @@ class InspectorUI {
       return;
     }
     owner.refreshPending = false;
+    // A poll must not retire a preview opened after it started (e.g. a fresh export).
+    const previewEpoch = this.notebookPreviewEpoch || 0;
     const controller = new AbortController();
     const { signal } = controller;
     owner.controller = controller;
@@ -535,7 +538,7 @@ class InspectorUI {
       })();
       // Include the body read in the deadline and release the slot on retirement.
       const payload = await Promise.race([request, aborted]);
-      if (owner === this.workspacePoll) this.updateFromPayload(payload);
+      if (owner === this.workspacePoll) this.updateFromPayload(payload, { previewEpoch });
     } catch {
       if (owner === this.workspacePoll) this.toggleConnection(false);
     } finally {
@@ -545,7 +548,7 @@ class InspectorUI {
     }
   }
 
-  updateFromPayload(payload) {
+  updateFromPayload(payload, { previewEpoch } = {}) {
     if (!payload) return;
     this.toggleConnection(true);
     if (this.metadataRepairNotice && 'metadata_needs_repair' in payload) {
@@ -557,7 +560,7 @@ class InspectorUI {
     this.updateLogs(payload.log_excerpt || []);
     this.updateTasks(payload.tasks || []);
     this.applySchema(payload.schema || null);
-    this.updateDataLab(payload.data_lab || null);
+    this.updateDataLab(payload.data_lab || null, { previewEpoch });
     this.refreshIcons();
   }
 
@@ -915,7 +918,7 @@ class InspectorUI {
     });
   }
 
-  updateDataLab(data) {
+  updateDataLab(data, { previewEpoch } = {}) {
     if (!data) return;
     if (data.templates) this.updateTemplateOptions(data.templates);
     if (this.dataLabIncomplete && 'notebooks_incomplete' in data) {
@@ -949,7 +952,9 @@ class InspectorUI {
     }
     const notebooks = [...this.dataLabNotebooks.values()];
     this.renderDataLabList(notebooks);
-    if (this.activeNotebookSlug && (selectedUrl || data.notebooks_incomplete
+    const previewChanged = previewEpoch !== undefined
+      && previewEpoch !== (this.notebookPreviewEpoch || 0);
+    if (this.activeNotebookSlug && (selectedUrl || data.notebooks_incomplete || previewChanged
       || this.dataLabNotebooks.has(this.activeNotebookSlug))) return;
     if (notebooks.length) {
       const first = notebooks[0];
@@ -1108,6 +1113,7 @@ class InspectorUI {
 
   openNotebook(url, slug) {
     if (!this.dataLabViewer || !this.dataLabFrame || !url) return;
+    this.notebookPreviewEpoch = (this.notebookPreviewEpoch || 0) + 1;
     this.activeNotebookSlug = slug || '';
     this.dataLabViewer.removeAttribute('hidden');
     if (this.dataLabFrame.src !== url) {

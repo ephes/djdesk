@@ -271,7 +271,8 @@ The drawer shows a notice for an incomplete inventory and merges entries up to t
 50-row limit. It prioritizes the open notebook's row, then the current results, then
 previously listed rows. The open preview stays visible during incomplete polls.
 A complete poll replaces the list and, if the open notebook is absent, previews the
-first remaining notebook or clears the preview when the inventory is empty.
+first remaining notebook or clears the preview when the inventory is empty. A poll that
+started before a newer export or selection keeps that preview.
 The notebook must contain a ``cells`` list. An empty list is valid.
 Supported cell types are ``markdown``, ``code`` and ``raw``. Raw cells display escaped,
 preformatted source with a **Raw** label. A missing or unsupported cell type returns

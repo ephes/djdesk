@@ -473,6 +473,7 @@ results in their reported order, then previously listed rows in their existing o
 Incomplete polls keep the open preview even if it is outside their window.
 A complete poll replaces the list. When the open notebook is absent, the drawer
 previews the first remaining notebook or clears the preview if the inventory is empty.
+A poll that started before a newer export or selection keeps that preview.
 Direct viewer URLs for existing files continue to work.
 Entries whose modification time is nonfinite or cannot be displayed as a UTC date
 in years 1–9999 are omitted and mark the inventory incomplete. Valid siblings remain

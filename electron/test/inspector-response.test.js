@@ -71,6 +71,19 @@ test('status ticks coalesce and a workspace switch retires the old request and t
   assert.deepEqual(connection, []);
 });
 
+test('a status poll reports the preview epoch captured when it started', async () => {
+  const requests = [];
+  const { ui } = statusPolling((url) => new Promise((resolve) => requests.push({ url, resolve })));
+  const epochs = [];
+  ui.updateFromPayload = (payload, options) => epochs.push([payload.label, options.previewEpoch]);
+  ui.notebookPreviewEpoch = 4;
+  ui.startPolling();
+  ui.notebookPreviewEpoch = 5;
+  requests[0].resolve(new Response('{"label":"stale"}'));
+  await settled();
+  assert.deepEqual(epochs, [['stale', 4]]);
+});
+
 test('status deadline covers a stalled body and releases the next tick', async () => {
   let finishBody;
   const body = new ReadableStream({

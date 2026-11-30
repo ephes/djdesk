@@ -267,10 +267,11 @@ is bound to the opened descriptors. The portable fallback checks file identity a
 The inventory scans up to 512 directory entries plus one lookahead and lists up to 50
 regular notebooks in filename order within that window. Directories and symlinks count
 toward the scan bound.
-The drawer shows a notice for an incomplete inventory and merges the available entries
-into its current list while keeping the open preview. A complete poll replaces the list
-and, if the open notebook is absent, previews the first remaining notebook or clears
-the preview when the inventory is empty.
+The drawer shows a notice for an incomplete inventory and merges entries up to the same
+50-row limit. It prioritizes the open notebook's row, then the current results, then
+previously listed rows. The open preview stays visible during incomplete polls.
+A complete poll replaces the list and, if the open notebook is absent, previews the
+first remaining notebook or clears the preview when the inventory is empty.
 The notebook must contain a ``cells`` list. An empty list is valid.
 Supported cell types are ``markdown``, ``code`` and ``raw``. Raw cells display escaped,
 preformatted source with a **Raw** label. A missing or unsupported cell type returns

@@ -87,6 +87,7 @@ class InspectorUI {
     this.docsBaseUrl = root?.dataset.docsBaseUrl || '';
     this.dataLabForm = root?.querySelector('[data-data-lab-form]');
     this.dataLabList = root?.querySelector('[data-data-lab-list]');
+    this.dataLabNotebookLimit = Number(this.dataLabList?.dataset.notebookLimit) || 50;
     this.dataLabNotebooks = new Map();
     for (const button of this.dataLabList?.querySelectorAll('[data-notebook-slug]') ?? []) {
       const { notebookSlug, notebookUrl } = button.dataset;
@@ -928,9 +929,23 @@ class InspectorUI {
     // A committed export receipt can omit the optional inventory. Polling refreshes it.
     if (!('notebooks' in data)) return;
     // Only complete inventories can confirm the removal of a previously seen file.
-    if (!data.notebooks_incomplete) this.dataLabNotebooks = new Map();
-    for (const notebook of data.notebooks || []) {
-      this.dataLabNotebooks.set(notebook.slug, notebook);
+    const observed = new Map((data.notebooks || []).map((notebook) => [notebook.slug, notebook]));
+    if (data.notebooks_incomplete) {
+      for (const [slug, notebook] of observed) this.dataLabNotebooks.set(slug, notebook);
+      if (this.dataLabNotebooks.size > this.dataLabNotebookLimit) {
+        const active = this.dataLabNotebooks.get(this.activeNotebookSlug);
+        // Rank retention separately from the stable display order.
+        const priority = new Set([
+          ...(active ? [active.slug] : []),
+          ...observed.keys(),
+          ...this.dataLabNotebooks.keys(),
+        ]);
+        for (const slug of [...priority].slice(this.dataLabNotebookLimit)) {
+          this.dataLabNotebooks.delete(slug);
+        }
+      }
+    } else {
+      this.dataLabNotebooks = observed;
     }
     const notebooks = [...this.dataLabNotebooks.values()];
     this.renderDataLabList(notebooks);

@@ -280,6 +280,37 @@ test('a complete poll replaces a removed preview or clears the iframe when empty
   assert.equal(ui.dataLabViewer.hidden, true);
 });
 
+test('disjoint partial polls cap rendered notebooks and prioritize the active row and current results', () => {
+  const ui = Object.create(InspectorUI.prototype);
+  ui.dataLabNotebookLimit = 3;
+  ui.dataLabIncomplete = { hidden: true };
+  ui.dataLabList = { querySelectorAll: () => [] };
+  ui.dataLabViewer = { removeAttribute() {} };
+  ui.dataLabFrame = { src: 'about:blank' };
+  ui.escape = (value) => String(value);
+  const notebook = (slug) => ({ slug, viewer_url: '/' + slug, title: slug });
+  const rows = () => Array.from(ui.dataLabList.innerHTML.matchAll(/data-notebook-slug="([^"]+)"/g),
+    (match) => match[1]);
+  ui.updateDataLab({
+    notebooks: ['selected', 'old-a', 'old-b'].map(notebook), notebooks_incomplete: false,
+  });
+  for (let poll = 0; poll < 10; poll++) {
+    const current = ['a', 'b', 'c'].map((suffix) => `poll-${poll}-${suffix}`);
+    ui.updateDataLab({ notebooks: current.map(notebook), notebooks_incomplete: true });
+    assert.deepEqual(rows(), ['selected', ...current.slice(0, 2)]);
+    assert.equal(ui.dataLabFrame.src, '/selected');
+    assert.equal(ui.dataLabIncomplete.hidden, false);
+  }
+  ui.updateDataLab({ notebooks: [notebook('latest')], notebooks_incomplete: true });
+  assert.deepEqual(rows(), ['selected', 'poll-9-a', 'latest']);
+  assert.equal(ui.dataLabIncomplete.hidden, false);
+
+  ui.updateDataLab({ notebooks: [notebook('latest')], notebooks_incomplete: false });
+  assert.deepEqual(rows(), ['latest']);
+  assert.equal(ui.dataLabFrame.src, '/latest');
+  assert.equal(ui.dataLabIncomplete.hidden, true);
+});
+
 test('a minimal committed receipt opens its file and retains optional inventory state', () => {
   const ui = Object.create(InspectorUI.prototype);
   ui.dataLabIncomplete = { hidden: false };

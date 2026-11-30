@@ -5,6 +5,7 @@ import json
 import multiprocessing
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,28 @@ def _publish_worker(source, dest, messages, release):
         messages.put(("done", source))
     except BaseException as error:
         messages.put(("error", repr(error)))
+
+
+def _interrupt_before_promotion(source, dest, ready, release):
+    write_text, replace = Path.write_text, os.replace
+
+    def pause_before_receipt(path, *args, **kwargs):
+        if path.name == "recovery.json":
+            ready.set()
+            if not release.wait(15):
+                raise TimeoutError("receipt barrier timed out")
+        return write_text(path, *args, **kwargs)
+
+    def interrupt_after_retirement(source, target):
+        replace(source, target)
+        if target.name == "backup":
+            os._exit(23)
+
+    with (
+        mock.patch.object(Path, "write_text", autospec=True, side_effect=pause_before_receipt),
+        mock.patch.object(bundle_docs.os, "replace", side_effect=interrupt_after_retirement),
+    ):
+        bundle_docs._prepare_destination(source, dest)
 
 
 class BundleDocsTests(TestCase):
@@ -128,6 +151,52 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
         self.assert_old()
         self.assertEqual(len(list(self.root.glob(".bundle-publish-*"))), 1)
         self.assertFalse((self.root / ".bundle.recovery.json").exists())
+
+    def test_missing_source_waits_for_in_flight_publisher_before_recovery(self):
+        ctx = multiprocessing.get_context("spawn")
+        ready, release = ctx.Event(), ctx.Event()
+        worker = ctx.Process(
+            target=_interrupt_before_promotion, args=(self.source, self.dest, ready, release)
+        )
+        missing = self.root / "missing"
+        receipt = self.root / ".bundle.recovery.json"
+        resolve = Path.resolve
+
+        def finish_interruption():
+            release.set()
+            worker.join(timeout=15)
+            self.assertEqual(worker.exitcode, 23)
+            self.assertTrue(receipt.is_file())
+            self.assertFalse(self.dest.exists())
+
+        def lock_after_interruption(path, **kwargs):
+            with self.assertRaises(Timeout), FileLock(path, timeout=0):
+                self.fail("publisher must still hold its lock before writing the receipt")
+            finish_interruption()
+            return FileLock(path, **kwargs)
+
+        def resolve_source(path, **kwargs):
+            if path == missing and kwargs.get("strict") and not release.is_set():
+                finish_interruption()
+            return resolve(path, **kwargs)
+
+        worker.start()
+        try:
+            self.assertTrue(ready.wait(15))
+            self.assertFalse(receipt.exists())
+            with (
+                mock.patch.object(bundle_docs, "FileLock", side_effect=lock_after_interruption),
+                mock.patch.object(Path, "resolve", autospec=True, side_effect=resolve_source),
+                self.assertRaises(FileNotFoundError),
+            ):
+                bundle_docs._prepare_destination(missing, self.dest)
+            self.assert_old()
+            self.assertFalse(receipt.exists())
+        finally:
+            release.set()
+            if worker.is_alive():
+                worker.terminate()
+            worker.join(timeout=5)
 
     def test_retry_refuses_oversized_receipt(self):
         self._interrupt_publication("backup")
@@ -244,6 +313,153 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
         self.assertEqual((self.dest / "index.html").read_text(), "new")
         self.assertFalse(receipt.exists())
         self.assert_no_staging()
+
+    def test_syncs_receipt_and_swap_before_retiring_recovery_data(self):
+        events = []
+        parent_inode = self.root.stat().st_ino
+        fsync, rename, replace, unlink = os.fsync, os.rename, os.replace, Path.unlink
+
+        def record_sync(fd):
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode):
+                events.append("sync receipt")
+            else:
+                events.append("sync parent" if info.st_ino == parent_inode else "sync work")
+            return fsync(fd)
+
+        def record_rename(source, target):
+            events.append("publish receipt")
+            return rename(source, target)
+
+        def record_replace(source, target):
+            events.append(f"move to {target.name}")
+            return replace(source, target)
+
+        def record_unlink(path, *args, **kwargs):
+            events.append("unlink receipt")
+            return unlink(path, *args, **kwargs)
+
+        def record_tree(root):
+            events.append(f"sync {root.name} tree")
+
+        with (
+            mock.patch.object(bundle_docs, "_sync_tree", side_effect=record_tree),
+            mock.patch.object(bundle_docs.os, "fsync", side_effect=record_sync),
+            mock.patch.object(bundle_docs.os, "rename", side_effect=record_rename),
+            mock.patch.object(bundle_docs.os, "replace", side_effect=record_replace),
+            mock.patch.object(Path, "unlink", autospec=True, side_effect=record_unlink),
+        ):
+            self._run_main()
+
+        self.assertEqual(
+            events,
+            [
+                "sync staging tree",
+                "sync receipt",
+                "sync parent",
+                "publish receipt",
+                "sync parent",
+                "move to backup",
+                "move to bundle",
+                "sync work",
+                "sync parent",
+                "unlink receipt",
+                "sync parent",
+            ],
+        )
+
+    def test_sync_failures_preserve_complete_bundles(self):
+        fsync = os.fsync
+        for failed_call in range(1, 7):
+            with self.subTest(failed_call=failed_call), tempfile.TemporaryDirectory() as path:
+                parent = Path(path).resolve()
+                dest = parent / "bundle"
+                receipt = parent / ".bundle.recovery.json"
+                _write_sphinx_build(dest, "old")
+                calls = 0
+                error = OSError("sync failed")
+
+                def fail_sync(fd):
+                    nonlocal calls
+                    calls += 1
+                    if calls == failed_call:
+                        raise error
+                    return fsync(fd)
+
+                with (
+                    mock.patch.object(bundle_docs, "_sync_tree"),
+                    mock.patch.object(bundle_docs.os, "fsync", side_effect=fail_sync),
+                    self.assertRaises(OSError) as caught,
+                ):
+                    bundle_docs._prepare_destination(self.source, dest)
+                self.assertIs(caught.exception, error)
+                self.assertEqual(receipt.exists(), failed_call in (3, 4, 5))
+                backups = list(parent.glob(".bundle-publish-*/backup"))
+                self.assertEqual(len(backups), int(failed_call >= 4))
+                if backups:
+                    for member in bundle_docs.REQUIRED_HTML_FILES:
+                        self.assertEqual((backups[0] / member).read_text(), "old")
+                if failed_call <= 2:
+                    self.assertEqual(list(parent.glob(".bundle-publish-*")), [])
+                with self.assertRaises(FileNotFoundError):
+                    bundle_docs._prepare_destination(parent / "missing", dest)
+                self.assertFalse(receipt.exists())
+                for member in bundle_docs.REQUIRED_HTML_FILES:
+                    self.assertEqual(
+                        (dest / member).read_text(), "old" if failed_call <= 3 else "new"
+                    )
+
+    def test_syncs_every_staged_member_before_publishing_receipt(self):
+        synced = []
+        fsync = os.fsync
+        receipt = self.root / ".bundle.recovery.json"
+
+        def record_sync(fd):
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and not receipt.exists():
+                synced.append((info.st_dev, info.st_ino))
+            return fsync(fd)
+
+        with mock.patch.object(bundle_docs.os, "fsync", side_effect=record_sync):
+            self._run_main()
+
+        for member in (*bundle_docs.REQUIRED_HTML_FILES, "bundle.json"):
+            info = (self.dest / member).stat()
+            self.assertIn((info.st_dev, info.st_ino), synced)
+
+    def test_staged_tree_sync_failure_keeps_live_and_leaves_no_receipt(self):
+        receipt = self.root / ".bundle.recovery.json"
+        old_inode = self.dest.stat().st_ino
+        for platform, patch in (
+            ("posix", mock.patch.object(bundle_docs.os, "fsync", side_effect=OSError("no sync"))),
+            ("nt", mock.patch.object(bundle_docs, "DIRECTORY_FSYNC", False)),
+        ):
+            with self.subTest(platform=platform):
+                with patch, self.assertRaises(OSError):
+                    self._run_main()
+                self.assert_old()
+                self.assertEqual(self.dest.stat().st_ino, old_inode)
+                self.assertFalse(receipt.exists())
+                self.assert_no_staging()
+        self._run_main()
+        self.assertEqual((self.dest / "index.html").read_text(), "new")
+
+    def test_recovery_sync_failure_keeps_receipt_after_restoring_old_bundle(self):
+        self._interrupt_publication("backup")
+        receipt = self.root / ".bundle.recovery.json"
+        error = OSError("recovery sync failed")
+
+        with mock.patch.object(bundle_docs.os, "fsync", side_effect=error):
+            with self.assertRaises(OSError) as caught:
+                bundle_docs._prepare_destination(self.root / "missing", self.dest)
+        self.assertIs(caught.exception, error)
+        self.assert_old()
+        self.assertTrue(receipt.is_file())
+
+        with self.assertRaises(FileNotFoundError):
+            bundle_docs._prepare_destination(self.root / "missing", self.dest)
+        self.assert_old()
+        self.assertFalse(receipt.exists())
 
     def test_swap_failures_restore_old_or_report_recovery(self):
         for failures in ({1}, {2}, {2, 3}):
@@ -369,17 +585,17 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
         self.assert_no_staging()
 
     def _assert_refused(self, source, dest, error=ValueError):
+        destination = dest.resolve()
+        lock = destination.with_name(f".{destination.name}.lock").relative_to(self.root.resolve())
         before = {
-            p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()
+            p.relative_to(self.root): p.read_bytes() if os.path.isfile(p) else None
+            for p in self.root.rglob("*")
         }
         with (
             mock.patch.object(bundle_docs.shutil, "copytree") as copy,
             mock.patch.object(bundle_docs.os, "replace") as replace,
             mock.patch.object(bundle_docs.shutil, "rmtree") as cleanup,
             mock.patch.object(bundle_docs.tempfile, "mkdtemp") as staging,
-            mock.patch.object(
-                Path, "mkdir", side_effect=AssertionError("mkdir attempted before refusal")
-            ) as mkdir,
         ):
             with self.assertRaises(error):
                 bundle_docs._prepare_destination(source, dest)
@@ -387,13 +603,15 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
             replace.assert_not_called()
             cleanup.assert_not_called()
             staging.assert_not_called()
-            mkdir.assert_not_called()
         after = {
-            p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()
+            p.relative_to(self.root): p.read_bytes() if os.path.isfile(p) else None
+            for p in self.root.rglob("*")
         }
+        if lock not in before and lock in after:
+            self.assertEqual(after.pop(lock), b"")
         self.assertEqual(after, before)
 
-    def test_overlapping_trees_refused_before_mutation(self):
+    def test_overlapping_trees_refused_before_staging(self):
         nested_source = self.dest / "source"
         nested_source.mkdir()
         (nested_source / "sentinel").write_text("keep", encoding="utf-8")
@@ -409,6 +627,7 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
     def test_case_alias_identity_refused_on_any_filesystem(self):
         source = self.root / "logical" / "html"
         alias = self.root / "logical" / "HTML"
+        source.mkdir(parents=True)
         (self.source / "child").mkdir()
         stat = Path.stat
         exists = Path.exists

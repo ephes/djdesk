@@ -164,10 +164,20 @@ Before replacing the existing bundle, the publisher checks that the staged index
 search index, and required Furo and project assets are nonempty files. If the check
 fails, rebuild with ``just docs-html`` and retry with the rebuilt HTML directory.
 
-If a publisher is interrupted, the next invocation uses the sibling recovery receipt
-to restore a verified backup or keep the completed replacement before checking the
-new input. Retained paths are reported. Stop publishers before inspecting ambiguous
-copies or an invalid receipt.
+Before replacing an existing bundle, the publisher syncs every staged file and
+directory, checks directory fsync support in the destination parent and syncs the
+recovery receipt and its directory. Without directory fsync support it stops before
+writing a receipt and keeps the live bundle. It syncs both directories involved in the swap before removing
+the receipt and syncs that removal before deleting the backup. A sync failure
+after receipt publication retains the workspace for inspection. A visible
+replacement can have uncertain durability. Replacement and recovery require
+directory fsync support.
+
+When the destination parent exists, the next invocation takes the writer lock
+before checking for a recovery receipt or validating the new input. If a publisher
+was interrupted, recovery restores a verified backup or keeps the completed
+replacement even if the new input is missing. Retained paths are reported. Stop
+publishers before inspecting ambiguous copies or an invalid receipt.
 
 ``DashboardView`` checks the same required members as the publisher before choosing
 ``/docs/offline/`` for the drawer. The drawer uses ``INSPECTOR_DOCS_BASE_URL`` if a

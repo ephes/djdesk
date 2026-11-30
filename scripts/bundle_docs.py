@@ -19,6 +19,8 @@ from djdesk.docs_bundle import REQUIRED_HTML_FILES
 from djdesk.inspector.filesystem import sync_descriptor
 
 MAX_RECOVERY_RECEIPT_BYTES = 4096
+# Windows cannot open directories for fsync.
+DIRECTORY_FSYNC = os.name != "nt"
 
 
 def _contains_directory(tree: Path, path: Path) -> bool:
@@ -115,13 +117,29 @@ def _read_recovery_receipt(
 
 
 def _sync_directory(path: Path) -> None:
-    if os.name == "nt":
+    if not DIRECTORY_FSYNC:
         raise OSError("Durable offline docs replacement requires directory fsync")
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         sync_descriptor(fd)
     finally:
         os.close(fd)
+
+
+def _sync_tree(root: Path) -> None:
+    # The backup is deleted after cutover, so the replacement contents must be durable.
+    for directory, _dirnames, filenames in os.walk(root, topdown=False):
+        for name in filenames:
+            path = Path(directory) / name
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise ValueError(f"Docs bundle member is not a regular file: {path}")
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                sync_descriptor(fd)
+            finally:
+                os.close(fd)
+        _sync_directory(Path(directory))
+    _sync_directory(root.parent)
 
 
 def _sync_swap_directories(work: Path) -> None:
@@ -197,10 +215,16 @@ def _prepare_destination(source: Path, dest: Path) -> None:
             "source": str(source),
         }
         (staging / "bundle.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        # Sync before taking the lock so waiting writers do not time out.
+        staging_synced = os.path.lexists(dest)
+        if staging_synced:
+            _sync_tree(staging)
         with FileLock(lock_path, timeout=10):
             _recover_destination(dest, receipt)
             old = _directory_identity(dest)
             if old is not None:
+                if not staging_synced:
+                    _sync_tree(staging)
                 intent = work / "recovery.json"
                 expected = (work.name, old, _directory_identity(staging))
                 payload = json.dumps(expected)
@@ -212,6 +236,8 @@ def _prepare_destination(source: Path, dest: Path) -> None:
                 if (work_name, recorded_old, recorded_new) != expected:
                     raise ValueError("Staged recovery intent does not match publication identities")
                 _check_receipt_generation(intent, generation)
+                # Refuse before publishing a receipt that could never be retired.
+                _sync_directory(dest.parent)
                 try:
                     os.rename(intent, receipt)
                     recovery_pending = True

@@ -339,7 +339,11 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
             events.append("unlink receipt")
             return unlink(path, *args, **kwargs)
 
+        def record_tree(root):
+            events.append(f"sync {root.name} tree")
+
         with (
+            mock.patch.object(bundle_docs, "_sync_tree", side_effect=record_tree),
             mock.patch.object(bundle_docs.os, "fsync", side_effect=record_sync),
             mock.patch.object(bundle_docs.os, "rename", side_effect=record_rename),
             mock.patch.object(bundle_docs.os, "replace", side_effect=record_replace),
@@ -350,7 +354,9 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
         self.assertEqual(
             events,
             [
+                "sync staging tree",
                 "sync receipt",
+                "sync parent",
                 "publish receipt",
                 "sync parent",
                 "move to backup",
@@ -364,7 +370,7 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
 
     def test_sync_failures_preserve_complete_bundles(self):
         fsync = os.fsync
-        for failed_call in range(1, 6):
+        for failed_call in range(1, 7):
             with self.subTest(failed_call=failed_call), tempfile.TemporaryDirectory() as path:
                 parent = Path(path).resolve()
                 dest = parent / "bundle"
@@ -380,25 +386,63 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
                         raise error
                     return fsync(fd)
 
-                with mock.patch.object(bundle_docs.os, "fsync", side_effect=fail_sync):
-                    with self.assertRaises(OSError) as caught:
-                        bundle_docs._prepare_destination(self.source, dest)
+                with (
+                    mock.patch.object(bundle_docs, "_sync_tree"),
+                    mock.patch.object(bundle_docs.os, "fsync", side_effect=fail_sync),
+                    self.assertRaises(OSError) as caught,
+                ):
+                    bundle_docs._prepare_destination(self.source, dest)
                 self.assertIs(caught.exception, error)
-                self.assertEqual(receipt.exists(), failed_call in (2, 3, 4))
+                self.assertEqual(receipt.exists(), failed_call in (3, 4, 5))
                 backups = list(parent.glob(".bundle-publish-*/backup"))
-                self.assertEqual(len(backups), int(failed_call >= 3))
+                self.assertEqual(len(backups), int(failed_call >= 4))
                 if backups:
                     for member in bundle_docs.REQUIRED_HTML_FILES:
                         self.assertEqual((backups[0] / member).read_text(), "old")
-                if failed_call == 1:
+                if failed_call <= 2:
                     self.assertEqual(list(parent.glob(".bundle-publish-*")), [])
                 with self.assertRaises(FileNotFoundError):
                     bundle_docs._prepare_destination(parent / "missing", dest)
                 self.assertFalse(receipt.exists())
                 for member in bundle_docs.REQUIRED_HTML_FILES:
                     self.assertEqual(
-                        (dest / member).read_text(), "old" if failed_call <= 2 else "new"
+                        (dest / member).read_text(), "old" if failed_call <= 3 else "new"
                     )
+
+    def test_syncs_every_staged_member_before_publishing_receipt(self):
+        synced = []
+        fsync = os.fsync
+        receipt = self.root / ".bundle.recovery.json"
+
+        def record_sync(fd):
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and not receipt.exists():
+                synced.append((info.st_dev, info.st_ino))
+            return fsync(fd)
+
+        with mock.patch.object(bundle_docs.os, "fsync", side_effect=record_sync):
+            self._run_main()
+
+        for member in (*bundle_docs.REQUIRED_HTML_FILES, "bundle.json"):
+            info = (self.dest / member).stat()
+            self.assertIn((info.st_dev, info.st_ino), synced)
+
+    def test_staged_tree_sync_failure_keeps_live_and_leaves_no_receipt(self):
+        receipt = self.root / ".bundle.recovery.json"
+        old_inode = self.dest.stat().st_ino
+        for platform, patch in (
+            ("posix", mock.patch.object(bundle_docs.os, "fsync", side_effect=OSError("no sync"))),
+            ("nt", mock.patch.object(bundle_docs, "DIRECTORY_FSYNC", False)),
+        ):
+            with self.subTest(platform=platform):
+                with patch, self.assertRaises(OSError):
+                    self._run_main()
+                self.assert_old()
+                self.assertEqual(self.dest.stat().st_ino, old_inode)
+                self.assertFalse(receipt.exists())
+                self.assert_no_staging()
+        self._run_main()
+        self.assertEqual((self.dest / "index.html").read_text(), "new")
 
     def test_recovery_sync_failure_keeps_receipt_after_restoring_old_bundle(self):
         self._interrupt_publication("backup")

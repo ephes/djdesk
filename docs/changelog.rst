@@ -7,8 +7,9 @@ Unreleased
 Fixed
 ~~~~~
 
-- Sync the offline docs recovery receipt before moving the live bundle and
-  persist the swap or restoration before retiring recovery data.
+- Sync the staged offline docs bundle and its recovery receipt before moving the
+  live bundle and persist the swap or restoration before retiring recovery data.
+  Without directory fsync support, replacement stops before any receipt exists.
 - Check for interrupted offline docs publication under the writer lock before
   validating a new build, so a missing source still allows recovery.
 - Preserve Data Lab keyboard focus across notebook polls. When the focused row

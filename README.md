@@ -134,8 +134,11 @@ the replacement identity and the workspace in a sibling `.docs_bundle.recovery.j
 receipt. The publisher checks the staged write count and reads the receipt back to
 verify the workspace and both directory identities before publishing the receipt
 or moving the live bundle. If verification fails, the live bundle stays in place
-and a retry can publish normally. Before the first bundle rename, the publisher
-syncs the receipt file and its published name in the destination parent.
+and a retry can publish normally. When it replaces an existing bundle, the publisher
+syncs every staged file and directory before taking the writer lock. Before the
+first bundle rename, it checks that the destination parent supports directory fsync,
+then syncs the receipt file and its published name. Without that support,
+publication stops before any receipt exists and the live bundle stays in place.
 After a swap or restoration, it syncs both rename directories before removing
 the receipt, then syncs the removal before cleaning up the workspace.
 If a sync fails after the receipt is published, the workspace is retained.

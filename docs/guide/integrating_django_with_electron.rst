@@ -164,8 +164,10 @@ Before replacing the existing bundle, the publisher checks that the staged index
 search index, and required Furo and project assets are nonempty files. If the check
 fails, rebuild with ``just docs-html`` and retry with the rebuilt HTML directory.
 
-The publisher syncs the recovery receipt and its directory before moving an
-existing bundle. It syncs both directories involved in the swap before removing
+Before replacing an existing bundle, the publisher syncs every staged file and
+directory, checks directory fsync support in the destination parent and syncs the
+recovery receipt and its directory. Without directory fsync support it stops before
+writing a receipt and keeps the live bundle. It syncs both directories involved in the swap before removing
 the receipt and syncs that removal before deleting the backup. A sync failure
 after receipt publication retains the workspace for inspection. A visible
 replacement can have uncertain durability. Replacement and recovery require

@@ -8,7 +8,7 @@ Fixed
 ~~~~~
 
 - Report unconfirmed task dispatch and failure settlement with the saved run ID
-  when the update after an enqueue error also fails.
+  when the update after an enqueue error also fails, and log that failure server-side.
 - Preserve the original task backend error when recording an unexpected failure
   and logging the failed write both fail.
 - Sync the staged offline docs bundle and its recovery receipt before moving the

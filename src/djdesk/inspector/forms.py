@@ -183,6 +183,12 @@ class TaskRunForm(forms.Form):
                         ),
                     )
                 except Exception:
+                    with suppress(Exception):
+                        logger.exception(
+                            "Task run %s: enqueue failed and failure settlement "
+                            "could not be recorded",
+                            run.pk,
+                        )
                     message = (
                         f"Enqueue reported an error for task run {run.pk}. "
                         "Dispatch and failure settlement could not be confirmed. "

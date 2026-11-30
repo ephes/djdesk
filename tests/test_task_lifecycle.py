@@ -118,6 +118,9 @@ class TaskLifecycleTests(TransactionTestCase):
         with (
             mock.patch("djdesk.inspector.forms.execute_workspace_task") as task,
             mock.patch.object(QuerySet, "update", side_effect=OperationalError("update failed")),
+            mock.patch(
+                "djdesk.inspector.forms.logger.exception", side_effect=RuntimeError("log failed")
+            ) as log_failure,
             self.assertRaisesMessage(
                 ValidationError, "failure settlement could not be confirmed"
             ) as raised,
@@ -129,6 +132,8 @@ class TaskLifecycleTests(TransactionTestCase):
 
         task.enqueue.assert_called_once_with(run.pk, database="default")
         self.assertIs(raised.exception.__cause__, enqueue_error)
+        log_failure.assert_called_once()
+        self.assertEqual(log_failure.call_args.args[1], run.pk)
         run.refresh_from_db()
         self.assertEqual(run.status, WorkspaceTaskRun.Status.REQUESTED)
 

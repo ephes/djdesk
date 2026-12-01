@@ -356,6 +356,8 @@ deletion; a blocked bulk operation preserves the entire selected set. The final
 check uses the deletion database inside the writer transaction and locks the parent
 row on PostgreSQL, where a concurrently inserted run fails its foreign-key check rather
 than being deleted silently; conflicting SQLite writers may report a database-lock error.
+The final check fetches only the ID of one blocking run. The ORM's `ProtectedError`
+includes that run as a representative example.
 Deletion never cancels a command. Wait for settlement, or stop the owning workers
 and command trees and explicitly recover abandoned requested or running runs first.
 Once all related runs are terminal (`SUCCEEDED`, `FAILED` or `CANCELLED`), deleting

@@ -6,9 +6,10 @@ from django.contrib import admin
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
-from django.db import connections, transaction
+from django.db import connection, connections, transaction
 from django.db.models.deletion import Collector, ProtectedError
 from django.test import TransactionTestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from djdesk.inspector.command_runner import CommandResult
@@ -43,6 +44,40 @@ class TaskParentDeletionTests(TransactionTestCase):
                                 model.objects.get(pk=parent.pk).delete()
                         self.assertEqual(list(model.objects.values()), before)
                         self.assertTrue(WorkspaceTaskRun.objects.filter(pk=self.run.pk).exists())
+
+    def test_final_guard_fetches_only_one_run_id_for_a_large_active_queue(self):
+        WorkspaceTaskRun.objects.bulk_create(
+            WorkspaceTaskRun(
+                workspace=self.workspace,
+                preset=self.preset,
+                log="x" * 16384,
+                metadata={"detail": "y" * 16384},
+            )
+            for _ in range(32)
+        )
+        for parent in (self.workspace, self.preset):
+            with self.subTest(parent=type(parent).__name__):
+                with (
+                    CaptureQueriesContext(connection) as captured,
+                    self.assertRaises(ProtectedError) as raised,
+                ):
+                    parent.delete()
+                run_queries = [
+                    query["sql"]
+                    for query in captured
+                    if 'FROM "inspector_workspacetaskrun"' in query["sql"]
+                    and query["sql"].startswith("SELECT ")
+                ]
+                self.assertEqual(len(run_queries), 1)
+                self.assertEqual(
+                    run_queries[0].split(" FROM ", 1)[0], 'SELECT "inspector_workspacetaskrun"."id"'
+                )
+                self.assertIn("LIMIT 1", run_queries[0])
+                self.assertEqual(len(raised.exception.protected_objects), 1)
+        self.assertEqual(
+            WorkspaceTaskRun.objects.filter(workspace=self.workspace, preset=self.preset).count(),
+            33,
+        )
 
     def test_real_worker_survives_single_and_bulk_admin_delete_attempts(self):
         entered, release = Event(), Event()

@@ -478,10 +478,13 @@ def protect_active_task_runs(sender, instance, using, **kwargs):
     sender.objects.using(using).filter(pk=instance.pk).select_for_update().first()
     field = "workspace_id" if sender is Workspace else "preset_id"
     active = list(
-        WorkspaceTaskRun.objects.using(using).filter(
+        WorkspaceTaskRun.objects.using(using)
+        .filter(
             **{field: instance.pk},
             status__in=(WorkspaceTaskRun.Status.REQUESTED, WorkspaceTaskRun.Status.RUNNING),
         )
+        .order_by()
+        .only("pk")[:1]
     )
     if active:
         raise ProtectedError("Cannot delete a parent with requested or running task runs.", active)

@@ -63,9 +63,9 @@ def _success_payload(run: WorkspaceTaskRun, result: CommandResult) -> dict[str, 
     }
 
 
-def _fallback_log(run: WorkspaceTaskRun, message: str) -> str:
+def _fallback_log(run: WorkspaceTaskRun, message: str) -> tuple[str, bool]:
     """
-    Return the run's stored and buffered log plus ``message``, within the retained log budget.
+    Return the bounded log with ``message`` and whether this formatting cut any text.
 
     When everything does not fit, earlier output is truncated first so the failure line stays
     readable; the result never exceeds ``INSPECTOR_TASK_LOG_BYTES``.
@@ -77,13 +77,13 @@ def _fallback_log(run: WorkspaceTaskRun, message: str) -> str:
     earlier = "\n".join(part for part in [run.log, *buffered] if part)
     complete = f"{earlier}\n{final}" if earlier else final
     if len(complete.encode("utf-8", errors="replace")) <= limit:
-        return complete
+        return complete, False
     marker_bytes = len(WorkspaceTaskRun.LOG_TRUNCATION_MARKER.encode("utf-8"))
     room = limit - len(final.encode("utf-8")) - 1
     if room < marker_bytes:
         # Not even the marker fits in front of the failure line: cut the failure line itself.
-        return WorkspaceTaskRun.clamp_log(final, limit)
-    return f"{WorkspaceTaskRun.clamp_log(earlier, room)}\n{final}"
+        return WorkspaceTaskRun.clamp_log(final, limit), True
+    return f"{WorkspaceTaskRun.clamp_log(earlier, room)}\n{final}", True
 
 
 def _record_unexpected_failure(run: WorkspaceTaskRun, error: BaseException | None) -> None:
@@ -103,11 +103,12 @@ def _record_unexpected_failure(run: WorkspaceTaskRun, error: BaseException | Non
         diagnostic = f"{category}: {detail}" if detail else category
         diagnostic = diagnostic.replace("\x00", "\ufffd").encode("utf-8", "replace").decode("utf-8")
         message = f"Command execution failed unexpectedly: {diagnostic}"
-        log = _fallback_log(run, message)
+        log, truncated = _fallback_log(run, message)
         command = {
             "raw": _confirmed_command(run),
             "workspace_path": _confirmed_path(run),
             "error": message,
+            "output_limited": run.log_truncated or truncated,
         }
         WorkspaceTaskRun.objects.using(run._state.db).filter(
             pk=run.pk, status=WorkspaceTaskRun.Status.RUNNING, started_at=run.started_at

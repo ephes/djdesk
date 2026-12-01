@@ -7,6 +7,7 @@ Unreleased
 Fixed
 ~~~~~
 
+- Report retained log truncation in unexpected workspace task failure receipts.
 - Refuse short offline docs manifest writes before syncing or promoting the staged bundle.
 - Preserve the live offline docs bundle when a staged directory cannot be read during sync.
 - Sync the staged tree and rename directories on first offline docs install where

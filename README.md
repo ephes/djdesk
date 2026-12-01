@@ -400,9 +400,9 @@ one. The log kept for a task run, including timestamps and status lines, is limi
 the line that would exceed the limit truncates it, with the end of the log cut just far
 enough to hold a truncation marker; the command is then stopped. If the budget cannot even
 hold the first log entry, the command is not started. The log of a run that fails
-unexpectedly obeys the same limit, giving up earlier output before the error line. In all
-these cases the run is recorded as failed and its `command` metadata carries
-`output_limited: true`, except for unexpected failures, which record the error instead.
+unexpectedly obeys the same limit, giving up earlier output before the error line.
+The run is recorded as failed and its `command` metadata carries `output_limited: true`
+when output or retained log text was cut. Unexpected failures also record the error.
 Commands whose normal output fits the budgets behave as before.
 Line framing scans only newly decoded text and joins each completed/final line once,
 so newline-free output uses linear work within the same byte limit.

@@ -292,7 +292,33 @@ class TaskLifecycleTests(TransactionTestCase):
         self.assertIsNotNone(run.completed_at)
         diagnostic = "Command execution failed unexpectedly: BrokenDiagnosticError"
         self.assertEqual(run.metadata["command"]["error"], diagnostic)
+        self.assertIs(run.metadata["command"]["output_limited"], False)
         self.assertIn(diagnostic, run.log)
+
+    @override_settings(INSPECTOR_TASK_LOG_BYTES=256)
+    def test_fallback_receipt_reports_truncated_multibyte_log(self):
+        run = WorkspaceTaskRun.objects.create(workspace=self.workspace, preset=self.preset)
+        output = "🐍" * 36
+
+        def command(*, log_callback, **kwargs):
+            log_callback(output)
+            raise RuntimeError("synthetic runner failure")
+
+        with (
+            mock.patch("djdesk.inspector.tasks.run_command", side_effect=command),
+            self.assertRaisesRegex(RuntimeError, "synthetic runner failure"),
+        ):
+            execute_workspace_task.call(run.pk)
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, WorkspaceTaskRun.Status.FAILED)
+        self.assertLessEqual(len(run.log.encode("utf-8")), settings.INSPECTOR_TASK_LOG_BYTES)
+        self.assertIn("🐍", run.log)
+        self.assertNotIn(output, run.log)
+        self.assertIn(WorkspaceTaskRun.LOG_TRUNCATION_MARKER, run.log)
+        diagnostic = "Command execution failed unexpectedly: RuntimeError: synthetic runner failure"
+        self.assertTrue(run.log.endswith(diagnostic))
+        self.assertIs(run.metadata["command"]["output_limited"], True)
 
     def test_fallback_write_and_logging_failures_preserve_command_error(self):
         run = WorkspaceTaskRun.objects.create(workspace=self.workspace, preset=self.preset)

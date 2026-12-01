@@ -9,6 +9,11 @@ Fixed
 
 - Refuse short offline docs manifest writes before syncing or promoting the staged bundle.
 - Preserve the live offline docs bundle when a staged directory cannot be read during sync.
+- Sync the staged tree and rename directories on first offline docs install where
+  directory fsync is supported. Report uncertain durability if the complete bundle
+  is already visible when sync fails.
+- Continue offline docs packaging after successful recovery even if stderr cannot
+  report the retained workspace.
 - Report unconfirmed task dispatch and failure settlement with the saved run ID
   when the update after an enqueue error also fails, and log that failure server-side.
 - Preserve the original task backend error when recording an unexpected failure

@@ -182,10 +182,14 @@ def _recover_destination(dest: Path, receipt: Path) -> None:
     except (OSError, ValueError) as error:
         error.add_note(f"Inspect {receipt} and its publication workspace with publishers stopped.")
         raise
-    print(
-        f"Recovered offline docs at {dest}. Retained publication workspace {work}",
-        file=sys.stderr,
-    )
+    try:
+        print(
+            f"Recovered offline docs at {dest}. Retained publication workspace {work}",
+            file=sys.stderr,
+        )
+    except Exception:
+        # Reporting to stderr is best effort once recovery has settled.
+        pass
 
 
 def _prepare_destination(source: Path, dest: Path) -> None:
@@ -206,6 +210,7 @@ def _prepare_destination(source: Path, dest: Path) -> None:
     staging = work / "staging"
     backup = work / "backup"
     promoted = False
+    publication_settled = False
     recovery_pending = False
     try:
         shutil.copytree(source, staging)
@@ -223,7 +228,8 @@ def _prepare_destination(source: Path, dest: Path) -> None:
         if written != len(payload):
             raise ValueError("Incomplete offline docs manifest write")
         # Sync before taking the lock so waiting writers do not time out.
-        staging_synced = os.path.lexists(dest)
+        # Windows permits a first install without directory fsync, but refuses replacements.
+        staging_synced = DIRECTORY_FSYNC or os.path.lexists(dest)
         if staging_synced:
             _sync_tree(staging)
         with FileLock(lock_path, timeout=10):
@@ -269,13 +275,15 @@ def _prepare_destination(source: Path, dest: Path) -> None:
                         error.add_note(f"Restoration failed: {restore_error}")
                 raise
             promoted = True
-            if recovery_pending:
+            if recovery_pending or DIRECTORY_FSYNC:
                 _sync_swap_directories(work)
+            if recovery_pending:
                 _retire_receipt(receipt)
                 recovery_pending = False
+            publication_settled = True
             shutil.rmtree(work)
     except BaseException as error:
-        if promoted and recovery_pending:
+        if promoted and not publication_settled:
             error.add_note(
                 f"New bundle visible at {dest}. Publication durability is uncertain. "
                 f"Inspect retained workspace {work} and any receipt at {receipt}."

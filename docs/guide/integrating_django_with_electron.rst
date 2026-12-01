@@ -166,21 +166,29 @@ fails, rebuild with ``just docs-html`` and retry with the rebuilt HTML directory
 An incomplete ``bundle.json`` write also stops publication before staging sync
 and leaves the live generation and any pending recovery receipt intact.
 
-Before replacing an existing bundle, the publisher syncs every staged file and
-directory. A traversal error stops publication before creating a replacement receipt.
-The publisher checks directory fsync support in the destination parent and syncs the
-recovery receipt and its directory. Without directory fsync support it stops before
-writing a receipt and keeps the live bundle. It syncs both directories involved in the swap before removing
-the receipt and syncs that removal before deleting the backup. A sync failure
-after receipt publication retains the workspace for inspection. A visible
+On platforms with directory fsync, the publisher syncs every staged file and
+directory for first installs and replacements. A traversal error stops publication
+before creating a replacement receipt. For a replacement, the publisher syncs the
+staged receipt, checks directory fsync support in the destination parent, then
+publishes and syncs the receipt name before moving the live bundle. Without directory
+fsync support it stops before publishing a receipt and keeps the live bundle. It
+syncs both rename directories before removing the receipt and syncs that removal
+before deleting the backup. A sync failure after receipt publication retains the
+workspace for inspection. A visible
 replacement can have uncertain durability. Replacement and recovery require
 directory fsync support.
+On first install with directory fsync, the publisher syncs both rename directories
+after promotion and creates no recovery receipt. A staged sync failure leaves the
+destination absent.
+A post-promotion sync failure retains the workspace and reports uncertain durability
+for the visible bundle. Windows allows first install without directory fsync.
 
 When the destination parent exists, the next invocation takes the writer lock
 before checking for a recovery receipt or validating the new input. If a publisher
 was interrupted, recovery restores a verified backup or keeps the completed
-replacement even if the new input is missing. Retained paths are reported. Stop
-publishers before inspecting ambiguous copies or an invalid receipt.
+replacement even if the new input is missing. The recovery notice reports retained
+paths on stderr. A failed notice leaves settled recovery in effect and packaging
+continues. Stop publishers before inspecting ambiguous copies or an invalid receipt.
 
 ``DashboardView`` checks the same required members as the publisher before choosing
 ``/docs/offline/`` for the drawer. The drawer uses ``INSPECTOR_DOCS_BASE_URL`` if a

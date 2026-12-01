@@ -126,9 +126,13 @@ def _sync_directory(path: Path) -> None:
         os.close(fd)
 
 
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
 def _sync_tree(root: Path) -> None:
     # The backup is deleted after cutover, so the replacement contents must be durable.
-    for directory, _dirnames, filenames in os.walk(root, topdown=False):
+    for directory, _dirnames, filenames in os.walk(root, topdown=False, onerror=_raise_walk_error):
         for name in filenames:
             path = Path(directory) / name
             if not stat.S_ISREG(path.lstat().st_mode):
@@ -214,7 +218,10 @@ def _prepare_destination(source: Path, dest: Path) -> None:
             "generated_at": datetime.now(tz=timezone.utc).isoformat(),
             "source": str(source),
         }
-        (staging / "bundle.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        payload = json.dumps(manifest, indent=2, ensure_ascii=True)
+        written = (staging / "bundle.json").write_text(payload, encoding="utf-8", newline="")
+        if written != len(payload):
+            raise ValueError("Incomplete offline docs manifest write")
         # Sync before taking the lock so waiting writers do not time out.
         staging_synced = os.path.lexists(dest)
         if staging_synced:

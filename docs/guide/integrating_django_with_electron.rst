@@ -163,9 +163,12 @@ The inspector's Docs drawer now prefers a local Sphinx export so tutorial captur
 Before replacing the existing bundle, the publisher checks that the staged index,
 search index, and required Furo and project assets are nonempty files. If the check
 fails, rebuild with ``just docs-html`` and retry with the rebuilt HTML directory.
+An incomplete ``bundle.json`` write also stops publication before staging sync
+and leaves the live generation and any pending recovery receipt intact.
 
 Before replacing an existing bundle, the publisher syncs every staged file and
-directory, checks directory fsync support in the destination parent and syncs the
+directory. A traversal error stops publication before creating a replacement receipt.
+The publisher checks directory fsync support in the destination parent and syncs the
 recovery receipt and its directory. Without directory fsync support it stops before
 writing a receipt and keeps the live bundle. It syncs both directories involved in the swap before removing
 the receipt and syncs that removal before deleting the backup. A sync failure

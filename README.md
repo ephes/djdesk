@@ -135,8 +135,9 @@ receipt. The publisher checks the staged write count and reads the receipt back 
 verify the workspace and both directory identities before publishing the receipt
 or moving the live bundle. If verification fails, the live bundle stays in place
 and a retry can publish normally. When it replaces an existing bundle, the publisher
-syncs every staged file and directory before taking the writer lock. Before the
-first bundle rename, it checks that the destination parent supports directory fsync,
+syncs every staged file and directory before taking the writer lock. If any staged
+directory cannot be read, publication stops before creating a replacement receipt.
+Before the first bundle rename, it checks that the destination parent supports directory fsync,
 then syncs the receipt file and its published name. Without that support,
 publication stops before any receipt exists and the live bundle stays in place.
 After a swap or restoration, it syncs both rename directories before removing
@@ -167,7 +168,9 @@ equal directory identities and either tree nested inside the other are refused b
 filesystem changes, including symlink and case aliases. The source must be an existing directory.
 The publisher writes `bundle.json` (UTC generation time and resolved source path) into
 staging before acquiring the lock, so HTML and provenance publish as one generation.
-A copy, serialization or manifest write failure preserves the old bundle and its manifest.
+The publisher checks the manifest write count before syncing staging or taking the
+publication lock. Copying, serialization or a failed or short manifest write leaves
+the live generation and any pending recovery receipt intact.
 Run `uv run python -m unittest tests.test_bundle_docs` for the synthetic publisher
 regressions, including concurrent processes and filesystem failure injection.
 

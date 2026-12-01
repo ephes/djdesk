@@ -7,6 +7,8 @@ Unreleased
 Fixed
 ~~~~~
 
+- Refuse short offline docs manifest writes before syncing or promoting the staged bundle.
+- Preserve the live offline docs bundle when a staged directory cannot be read during sync.
 - Report unconfirmed task dispatch and failure settlement with the saved run ID
   when the update after an enqueue error also fails, and log that failure server-side.
 - Preserve the original task backend error when recording an unexpected failure

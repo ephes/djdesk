@@ -134,24 +134,35 @@ the replacement identity and the workspace in a sibling `.docs_bundle.recovery.j
 receipt. The publisher checks the staged write count and reads the receipt back to
 verify the workspace and both directory identities before publishing the receipt
 or moving the live bundle. If verification fails, the live bundle stays in place
-and a retry can publish normally. When it replaces an existing bundle, the publisher
-syncs every staged file and directory before taking the writer lock. Before the
-first bundle rename, it checks that the destination parent supports directory fsync,
-then syncs the receipt file and its published name. Without that support,
-publication stops before any receipt exists and the live bundle stays in place.
+and a retry can publish normally. Where directory fsync is supported, the publisher
+syncs every staged file and directory before taking the publication lock, including
+on first install. If any staged directory cannot be read, publication stops before
+creating a replacement receipt.
+For a replacement, it syncs the staged receipt, checks that the destination parent
+supports directory fsync, then publishes and syncs the receipt name before the first
+bundle rename. Without that support, publication stops before any receipt exists
+and the live bundle stays in place.
 After a swap or restoration, it syncs both rename directories before removing
 the receipt, then syncs the removal before cleaning up the workspace.
 If a sync fails after the receipt is published, the workspace is retained.
 If the replacement is already visible, the error reports uncertain durability.
 Inspect the reported paths before retrying. Replacing an existing bundle and
 settling its recovery require filesystem support for directory fsync.
+On first install with directory fsync, the publisher syncs both rename directories
+after promotion and creates no recovery receipt. A staging sync failure leaves the
+destination absent.
+A sync failure after promotion leaves the complete bundle visible with uncertain
+durability and retains the workspace for inspection. Windows still allows first
+install without directory fsync.
 When the destination parent exists, the next invocation takes the writer lock
 and checks for a recovery receipt before validating the build input. A missing
 or invalid source can therefore leave an empty lock file behind. If the public
 name is absent, recovery restores the recorded, complete backup.
-If the replacement is already installed, it keeps that generation. Recovered staging
-and backup copies are retained at the reported path. An invalid receipt, incomplete
-backup or unexpected directory identity stops publication for manual inspection.
+If the replacement is already installed, it keeps that generation. Recovery retains
+staging and backup copies and reports their path when stderr is writable. If writing
+the recovery notice fails, packaging continues after recovery settles. An invalid
+receipt, incomplete backup or unexpected directory identity stops publication for
+manual inspection.
 Recovery admits one regular, non-symlink UTF-8 JSON receipt up to 4 KiB. If the
 receipt changes while it is read or checked, recovery stops and retains the copies.
 If immediate rollback fails, the error reports the retained backup and receipt.
@@ -167,7 +178,9 @@ equal directory identities and either tree nested inside the other are refused b
 filesystem changes, including symlink and case aliases. The source must be an existing directory.
 The publisher writes `bundle.json` (UTC generation time and resolved source path) into
 staging before acquiring the lock, so HTML and provenance publish as one generation.
-A copy, serialization or manifest write failure preserves the old bundle and its manifest.
+The publisher checks the manifest write count before syncing staging or taking the
+publication lock. Copying, serialization or a failed or short manifest write leaves
+the live generation and any pending recovery receipt intact.
 Run `uv run python -m unittest tests.test_bundle_docs` for the synthetic publisher
 regressions, including concurrent processes and filesystem failure injection.
 

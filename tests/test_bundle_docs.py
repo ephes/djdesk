@@ -152,6 +152,34 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
         self.assertEqual(len(list(self.root.glob(".bundle-publish-*"))), 1)
         self.assertFalse((self.root / ".bundle.recovery.json").exists())
 
+    def test_closed_stderr_does_not_interrupt_packaging_after_recovery(self):
+        self._interrupt_publication("backup")
+        receipt = self.root / ".bundle.recovery.json"
+        (retained,) = self.root.glob(".bundle-publish-*")
+        self.assertFalse(self.dest.exists())
+        self.assertTrue(receipt.exists())
+        copytree = shutil.copytree
+
+        def copy_after_recovery(source, staging, *args, **kwargs):
+            if source == self.source.resolve():
+                self.assert_old()
+                self.assertFalse(receipt.exists())
+            return copytree(source, staging, *args, **kwargs)
+
+        closed_stderr = io.StringIO()
+        closed_stderr.close()
+        with (
+            mock.patch("sys.stderr", closed_stderr),
+            mock.patch.object(bundle_docs.shutil, "copytree", side_effect=copy_after_recovery),
+        ):
+            self._run_main()
+
+        self.assertEqual((self.dest / "index.html").read_text(), "new")
+        self.assertFalse(receipt.exists())
+        self.assertEqual(list(self.root.glob(".bundle-publish-*")), [retained])
+        self.assertTrue((retained / "staging/index.html").is_file())
+        self.assertFalse((retained / "backup").exists())
+
     def test_missing_source_waits_for_in_flight_publisher_before_recovery(self):
         ctx = multiprocessing.get_context("spawn")
         ready, release = ctx.Event(), ctx.Event()
@@ -444,6 +472,94 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
         self._run_main()
         self.assertEqual((self.dest / "index.html").read_text(), "new")
 
+    def test_inaccessible_staged_subtree_keeps_live_and_leaves_no_receipt(self):
+        nested = Path("_static/extra/nested")
+        (self.source / nested).mkdir(parents=True)
+        (self.source / nested / "asset.js").write_text("new", encoding="utf-8")
+        receipt = self.root / ".bundle.recovery.json"
+        old_inode = self.dest.stat().st_ino
+        scandir = os.scandir
+        error = PermissionError("Cannot scan staged subtree")
+
+        def scan(path):
+            if not isinstance(path, int) and Path(path).parts[-4:] == ("staging", *nested.parts):
+                raise error
+            return scandir(path)
+
+        with (
+            mock.patch.object(bundle_docs.os, "scandir", side_effect=scan),
+            mock.patch.object(bundle_docs.os, "rename", wraps=os.rename) as rename,
+            self.assertRaises(PermissionError) as caught,
+        ):
+            self._run_main()
+
+        self.assertIs(caught.exception, error)
+        rename.assert_not_called()
+        self.assert_old()
+        self.assertEqual(self.dest.stat().st_ino, old_inode)
+        self.assertFalse(receipt.exists())
+        self.assert_no_staging()
+
+    def test_first_install_staging_sync_failure_leaves_destination_absent(self):
+        shutil.rmtree(self.dest)
+        fsync = os.fsync
+        error = OSError("staged file sync failed")
+
+        def fail_file_sync(fd):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                raise error
+            return fsync(fd)
+
+        with (
+            mock.patch.object(bundle_docs.os, "fsync", side_effect=fail_file_sync),
+            self.assertRaises(OSError) as caught,
+        ):
+            self._run_main()
+
+        self.assertIs(caught.exception, error)
+        self.assertFalse(self.dest.exists())
+        self.assertFalse((self.root / ".bundle.recovery.json").exists())
+        self.assert_no_staging()
+
+    def test_first_install_parent_sync_failure_reports_visible_bundle(self):
+        shutil.rmtree(self.dest)
+        sync_directory = bundle_docs._sync_directory
+        error = OSError("destination parent sync failed")
+
+        def fail_parent_sync(path):
+            if path == self.dest.resolve().parent and self.dest.exists():
+                raise error
+            return sync_directory(path)
+
+        with (
+            mock.patch.object(bundle_docs, "_sync_directory", side_effect=fail_parent_sync),
+            self.assertRaises(OSError) as caught,
+        ):
+            self._run_main()
+
+        self.assertIs(caught.exception, error)
+        self.assertIn("Publication durability is uncertain", " ".join(error.__notes__))
+        self.assertIn(str(self.dest.resolve()), " ".join(error.__notes__))
+        for member in bundle_docs.REQUIRED_HTML_FILES:
+            self.assertEqual((self.dest / member).read_text(), "new")
+        manifest = json.loads((self.dest / "bundle.json").read_text())
+        self.assertEqual(manifest["source"], str(self.source.resolve()))
+        self.assertFalse((self.root / ".bundle.recovery.json").exists())
+        self.assertEqual(len(list(self.root.glob(".bundle-publish-*"))), 1)
+
+    def test_first_install_without_directory_fsync_still_publishes(self):
+        shutil.rmtree(self.dest)
+        with (
+            mock.patch.object(bundle_docs, "DIRECTORY_FSYNC", False),
+            mock.patch.object(bundle_docs, "_sync_directory") as sync,
+        ):
+            self._run_main()
+
+        sync.assert_not_called()
+        self.assertEqual((self.dest / "index.html").read_text(), "new")
+        self.assertFalse((self.root / ".bundle.recovery.json").exists())
+        self.assert_no_staging()
+
     def test_recovery_sync_failure_keeps_receipt_after_restoring_old_bundle(self):
         self._interrupt_publication("backup")
         receipt = self.root / ".bundle.recovery.json"
@@ -718,6 +834,43 @@ bundle_docs._prepare_destination(*map(Path, sys.argv[1:3]))
                     json.loads((self.dest / "bundle.json").read_text()), {"generation": "old"}
                 )
                 self.assert_no_staging()
+
+    def test_short_manifest_write_preserves_live_bundle_and_recovery_receipt(self):
+        manifest = self.dest / "bundle.json"
+        manifest.write_text('{"generation": "old"}', encoding="utf-8")
+        # A concurrent publisher can leave a receipt after the initial recovery check.
+        work = self.root / ".bundle-publish-interrupted"
+        replacement = work / "staging"
+        _write_sphinx_build(replacement, "interrupted")
+        receipt = self.root / ".bundle.recovery.json"
+        payload = json.dumps(
+            [
+                work.name,
+                bundle_docs._directory_identity(self.dest),
+                bundle_docs._directory_identity(replacement),
+            ]
+        )
+        write_text = Path.write_text
+
+        def short_write(path, data, *args, **kwargs):
+            if path.name == "bundle.json":
+                write_text(receipt, payload, encoding="utf-8")
+                data = data[:-1]
+            return write_text(path, data, *args, **kwargs)
+
+        with (
+            mock.patch.object(Path, "write_text", autospec=True, side_effect=short_write),
+            mock.patch.object(bundle_docs, "_sync_tree", wraps=bundle_docs._sync_tree) as sync,
+            self.assertRaisesRegex(ValueError, "Incomplete offline docs manifest write"),
+        ):
+            self._run_main()
+
+        sync.assert_not_called()
+        self.assert_old()
+        self.assertEqual(json.loads(manifest.read_text()), {"generation": "old"})
+        self.assertEqual(receipt.read_text(), payload)
+        self.assertEqual((replacement / "index.html").read_text(), "interrupted")
+        self.assertEqual(list(self.root.glob(".bundle-publish-*")), [work])
 
     def test_custom_destination_publishes_html_and_manifest_together(self):
         dest = (self.root / "custom" / "offline").resolve()
